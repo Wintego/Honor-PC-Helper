@@ -28,6 +28,12 @@ internal static class HardwareSettings
     private const string BacklightScheduleLevelValue = "BacklightScheduleLevel";
     private const string TouchpadHapticsValue = "TouchpadHapticsLevel";
     private const string TouchpadEdgeGesturePrefix = "TouchpadEdgeGesture.";
+    private const string RefreshRateSwitchValue = "RefreshRateSwitch";
+    private const string BatteryRefreshRateValue = "BatteryRefreshRate";
+    private const string AcRefreshRateValue = "AcRefreshRate";
+    private const string SkipFullScreenRefreshRateValue = "SkipRefreshRateInFullScreen";
+    private const uint DefaultBatteryRefreshRate = 60;
+    private const uint DefaultAcRefreshRate = 120;
     private const string PendingHardwareCommandValue = "PendingHardwareCommand";
     private const string HardwareCommandResultValue = "HardwareCommandResult";
     private const string SensorSnapshotValue = "SensorSnapshot";
@@ -169,6 +175,47 @@ internal static class HardwareSettings
             ? (ushort)value
             : DefaultBacklightTimeout;
         set => WriteInt(KeyboardBacklightTimeoutValue, value);
+    }
+
+    /// <summary>
+    /// Переключение частоты обновления вслед за источником питания.
+    ///
+    /// По умолчанию выключено: режим экрана приложение меняет только после
+    /// того, как человек выбрал это в меню. Обратная сторона - на новой
+    /// установке пункт выглядит неактивным, пока его не включат.
+    /// </summary>
+    internal static bool RefreshRateSwitch
+    {
+        get => ReadInt(RefreshRateSwitchValue) is { } value && value != 0;
+        set => WriteInt(RefreshRateSwitchValue, value ? 1 : 0);
+    }
+
+    /// <summary>Частота на батарее, Гц. 0 - не переключать.</summary>
+    internal static uint BatteryRefreshRate
+    {
+        get => ReadInt(BatteryRefreshRateValue) is int value and >= 0
+            ? (uint)value
+            : DefaultBatteryRefreshRate;
+        set => WriteInt(BatteryRefreshRateValue, (int)value);
+    }
+
+    /// <summary>Частота от сети, Гц. 0 - не переключать.</summary>
+    internal static uint AcRefreshRate
+    {
+        get => ReadInt(AcRefreshRateValue) is int value and >= 0
+            ? (uint)value
+            : DefaultAcRefreshRate;
+        set => WriteInt(AcRefreshRateValue, (int)value);
+    }
+
+    /// <summary>
+    /// Не трогать частоту, пока на экране полноэкранное приложение: смена
+    /// режима вырывает кадр из игры и перезапускает вывод видео.
+    /// </summary>
+    internal static bool SkipRefreshRateInFullScreen
+    {
+        get => ReadInt(SkipFullScreenRefreshRateValue) is not { } value || value != 0;
+        set => WriteInt(SkipFullScreenRefreshRateValue, value ? 1 : 0);
     }
 
     internal static TouchpadHapticsLevel? TouchpadHaptics

@@ -23,6 +23,7 @@ internal sealed class HelperApplicationContext : ApplicationContext
     private readonly BatteryProtectionService _batteryProtection;
     private readonly MicMuteService _micMute;
     private readonly CameraMuteService _cameraMute;
+    private readonly RefreshRateService _refreshRate;
     private readonly ApplicationUpdateWatcher _applicationUpdates;
     private Icon _trayIcon;
     private IntPtr _tooltipText;
@@ -43,6 +44,10 @@ internal sealed class HelperApplicationContext : ApplicationContext
     private long _lastTooltipUpdate;
     private const int ResumeSettleMilliseconds = 8000;
     private const int ResumeDebounceMilliseconds = 10000;
+    // Смена режима экрана в момент старта или пробуждения попадает на работу
+    // драйвера по восстановлению вывода, поэтому частота проверяется позже.
+    private const int StartupRefreshRateDelayMilliseconds = 15_000;
+    private const int ResumeRefreshRateDelayMilliseconds = 3_000;
     // Перечень драйверов (Win32_PnPSignedDriver) - самый тяжёлый запрос WMI
     // приложения. Сразу после входа в систему он соперничал бы с автозагрузкой,
     // поэтому собирается с задержкой - или сразу, если окно драйверов
@@ -71,6 +76,7 @@ internal sealed class HelperApplicationContext : ApplicationContext
         _batteryProtection = new BatteryProtectionService();
         _micMute = new MicMuteService();
         _cameraMute = new CameraMuteService();
+        _refreshRate = new RefreshRateService();
         _applicationUpdates = new ApplicationUpdateWatcher();
         ApplicationUpdateWatcher.Changed += OnApplicationUpdateChanged;
         // Выбор, сделанный до появления отдельного значения в реестре,
@@ -182,7 +188,38 @@ internal sealed class HelperApplicationContext : ApplicationContext
         // доставалась первому нажатию F8.
         _ = Task.Run(_cameraMute.Prepare);
 
+        // При загрузке система выставляет частоту из прошивки - на батарее это
+        // 120 Гц, даже если человек выбрал 60. Проверка отложена: сразу после
+        // входа в систему драйвер ещё применяет режим и отвечает старыми данными.
+        _ = ApplyRefreshRateAfterStartupAsync();
+
         _ = RefreshSensorsAsync();
+    }
+
+    /// <summary>
+    /// Проверка частоты обновления после старта приложения.
+    /// </summary>
+    private async Task ApplyRefreshRateAfterStartupAsync()
+    {
+        await Task.Delay(StartupRefreshRateDelayMilliseconds);
+        if (_disposed)
+            return;
+
+        await _refreshRate.ApplyAsync("startup");
+    }
+
+    /// <summary>
+    /// Проверка частоты обновления после включения экрана. Задержка нужна по той
+    /// же причине, что и при старте: сразу после пробуждения режим ещё меняется,
+    /// и прочитанная частота относится к предыдущему состоянию.
+    /// </summary>
+    private async Task ApplyRefreshRateAfterResumeAsync()
+    {
+        await Task.Delay(ResumeRefreshRateDelayMilliseconds);
+        if (_disposed)
+            return;
+
+        await _refreshRate.ApplyAsync("resume");
     }
 
     protected override void Dispose(bool disposing)
@@ -251,6 +288,13 @@ internal sealed class HelperApplicationContext : ApplicationContext
         }
 
         PowerUnlockMenu.Build(menu, UpdateTrayIcon);
+
+        var displaySub = menu.AddSubMenu(
+            L.T("Частота обновления", "Refresh rate", "刷新率"),
+            L.T("Частота экрана при работе от батареи и от сети.",
+                "Display refresh rate on battery and on AC power.",
+                "电池供电与接通电源时的屏幕刷新率。"));
+        RefreshRateMenu.Build(displaySub, () => _ = _refreshRate.ApplyAsync("menu"));
 
         if (ApplicationUpdateWatcher.Available is { } applicationUpdate)
         {
@@ -425,6 +469,9 @@ internal sealed class HelperApplicationContext : ApplicationContext
         TouchpadGesturesController.Reapply();
         // Индикатор микрофона прошивка после сна не восстанавливает.
         _ = Task.Run(_micMute.Sync);
+        // Драйвер после пробуждения возвращает частоту по умолчанию, поэтому
+        // режим экрана проверяется заново.
+        _ = ApplyRefreshRateAfterResumeAsync();
     }
 
     private void HandleKeyboardBacklightChanged(KeyboardBacklightLevel level)
@@ -757,11 +804,17 @@ internal sealed class HelperApplicationContext : ApplicationContext
             return;
         }
 
-        if (eventArgs.Mode == Microsoft.Win32.PowerModes.StatusChange
-            && HardwareSettings.PerformanceModeActive
-            && !PerformanceModePolicy.CanEnable(out _))
+        if (eventArgs.Mode == Microsoft.Win32.PowerModes.StatusChange)
         {
-            await DisablePerformanceModeAsync(Elevation.Never);
+            if (HardwareSettings.PerformanceModeActive
+                && !PerformanceModePolicy.CanEnable(out _))
+            {
+                await DisablePerformanceModeAsync(Elevation.Never);
+            }
+
+            // Отключение и подключение зарядки - единственный повод менять
+            // частоту: в остальное время выбор человека не трогается.
+            _ = _refreshRate.ApplyAsync("power");
             return;
         }
 
