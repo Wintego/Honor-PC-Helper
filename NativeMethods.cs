@@ -274,6 +274,108 @@ internal static partial class NativeMethods
         SafeFileHandle file, [In] byte[] buffer, uint bytesToWrite,
         out uint bytesWritten, IntPtr overlapped);
 
+    // --- Дисплей ---
+    //
+    // DEVMODEW и DISPLAY_DEVICEW содержат строки фиксированной длины, поэтому
+    // для них нужен DllImport: генератор LibraryImport такие структуры не
+    // поддерживает. CharSet.Unicode вместе с ExactSpelling выбирает W-вариант
+    // функции без угадывания суффикса по имени метода.
+
+    internal const uint CdsUpdateRegistry = 0x00000001;
+    internal const uint CdsTest = 0x00000002;
+    internal const int EnumCurrentSettings = -1;
+    internal const int DispChangeSuccessful = 0;
+    internal const int DisplayDeviceAttachedToDesktop = 0x00000001;
+    internal const uint DmDisplayFrequency = 0x00400000;
+    internal const int QunsRunningD3dFullScreen = 3;
+    internal const int QunsPresentationMode = 4;
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    internal struct DisplayDevice
+    {
+        internal int Size;
+
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)]
+        internal string DeviceName;
+
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)]
+        internal string DeviceString;
+
+        internal int StateFlags;
+
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)]
+        internal string DeviceId;
+
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)]
+        internal string DeviceKey;
+    }
+
+    /// <summary>
+    /// DEVMODEW: 220 байт, из них 64 - имя устройства и 64 - имя формы.
+    /// Поля объединения dmOrientation/dmPosition занимают 16 байт в обоих
+    /// вариантах, поэтому для экрана они описаны как координаты и ориентация.
+    /// </summary>
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    internal struct DevMode
+    {
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)]
+        internal string DeviceName;
+
+        internal ushort SpecVersion;
+        internal ushort DriverVersion;
+        internal ushort Size;
+        internal ushort DriverExtra;
+        internal uint Fields;
+        internal int PositionX;
+        internal int PositionY;
+        internal uint DisplayOrientation;
+        internal uint DisplayFixedOutput;
+        internal short Color;
+        internal short Duplex;
+        internal short YResolution;
+        internal short TTOption;
+        internal short Collate;
+
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)]
+        internal string FormName;
+
+        internal ushort LogPixels;
+        internal uint BitsPerPel;
+        internal uint PelsWidth;
+        internal uint PelsHeight;
+        internal uint DisplayFlags;
+        internal uint DisplayFrequency;
+        internal uint IcmMethod;
+        internal uint IcmIntent;
+        internal uint MediaType;
+        internal uint DitherType;
+        internal uint Reserved1;
+        internal uint Reserved2;
+        internal uint PanningWidth;
+        internal uint PanningHeight;
+    }
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool EnumDisplayDevicesW(
+        string? device, uint deviceNumber, ref DisplayDevice displayDevice, uint flags);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool EnumDisplaySettingsW(
+        string? deviceName, int modeNumber, ref DevMode devMode);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
+    internal static extern int ChangeDisplaySettingsExW(
+        string? deviceName, ref DevMode devMode, IntPtr window, uint flags, IntPtr parameter);
+
+    /// <summary>
+    /// Состояние оболочки: QUNS_RUNNING_D3D_FULL_SCREEN и QUNS_PRESENTATION_MODE
+    /// означают полноэкранное приложение, которому смена режима вырвала бы кадр.
+    /// </summary>
+    [DllImport("shell32.dll")]
+    internal static extern int SHQueryUserNotificationState(out int state);
+
     internal static string GetDevicePath(IntPtr set, ref SpDeviceInterfaceData data)
     {
         SetupDiGetDeviceInterfaceDetailSize(set, ref data, IntPtr.Zero, 0, out var size, IntPtr.Zero);
