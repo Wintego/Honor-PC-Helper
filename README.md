@@ -6,7 +6,7 @@
 [![Downloads](https://img.shields.io/github/downloads/Wintego/Honor-PC-Helper/total)](https://github.com/Wintego/Honor-PC-Helper/releases)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011%20x64-blue)](#requirements)
 
-**Honor PC Helper** controls HONOR laptop hardware from the Windows tray: battery charge limit, keyboard backlight, performance mode, display refresh rate, touchpad haptics and edge gestures, the microphone and camera function keys, and driver updates from HONOR's catalogs. It drives the HONOR BIOS WMI interface directly, so HONOR PC Manager does not have to be installed or running.
+**Honor PC Helper** controls HONOR laptop hardware from the Windows tray: battery charge limit, keyboard backlight, performance mode, display refresh rate, turning the discrete NVIDIA card off (experimental), touchpad haptics and edge gestures, the microphone and camera function keys, and driver updates from HONOR's catalogs. It drives the HONOR BIOS WMI interface directly, so HONOR PC Manager does not have to be installed or running.
 
 One portable `.exe` (~49 MB, self-contained): no installer, no service, no telemetry. The only background network request is the app's own update check against GitHub Releases — 2 minutes after start, then every 6 hours. HONOR's driver catalogs are queried only while **Drivers** is open.
 
@@ -41,7 +41,7 @@ Hovering the tray icon shows the live state: mode, backlight level, charge range
 
 **Fn+P** switches performance mode — the same switch as the tray menu item.
 
-Backlight level, haptics and edge gestures are reapplied after resume (including modern standby) and after the touchpad reconnects. The charge limit is checked after resume as well, and the chosen range is written back when the EC has dropped it. The refresh rate is checked after resume too: the driver brings back the firmware default.
+Backlight level, haptics and edge gestures are reapplied after resume (including modern standby) and after the touchpad reconnects. The charge limit is checked after resume as well, and the chosen range is written back when the EC has dropped it. The refresh rate is checked after resume too: the driver brings back the firmware default. So is the discrete graphics card, in case the firmware turned it on during sleep.
 
 Interface language follows the Windows display language: English, Russian, Simplified Chinese.
 
@@ -94,6 +94,7 @@ The update is downloaded, then checked against the release asset size, the `sha2
 | Camera state | `HKLM\SOFTWARE\HONOR\ASvidDMFT\Settings\CameraStatus` |
 | Log (1 MB, rotated to `.1`) | `%LocalAppData%\HonorPCHelper\HonorPCHelper.log` |
 | Downloads (removed at next start) | `%LocalAppData%\HonorPCHelper\DriverUpdates`, `…\AppUpdates` |
+| Flag "the app turned the NVIDIA card off" | `%LocalAppData%\HonorPCHelper\dgpu-restore.flag` |
 | Privileged task | Task Scheduler → `Honor PC Helper Privileged Hardware` |
 
 Charge thresholds and the backlight timeout are stored by the firmware itself, not by this app.
@@ -123,6 +124,8 @@ Exit codes: `0` success, `1` failure, `2` the argument value was not understood.
 **Some menu items are missing.** Those features are not exposed by your BIOS or your touchpad.
 
 **A setting does not apply.** Look at `%LocalAppData%\HonorPCHelper\HonorPCHelper.log`; every rejected BIOS command is logged with its error code. If the privileged task was deleted or the exe was moved, the next change re-registers it with one UAC prompt.
+
+**The discrete graphics card is not turned off, or Graphics is missing from the menu.** The submenu appears only when the firmware reports hot switching support, checked once at every start. The card stays on while an app uses it, while any display runs on the NVIDIA adapter (including wireless displays and DisplayLink docks), in HUNTER mode, and for no longer than 10 minutes of waiting per power change or wake-up. Every check and command is in the log; if the card misbehaves, open an issue with the log attached.
 
 **Fn+P is not reflected in the menu.** The app listens to `OemWMIEvent`; if the WMI event subscription could not start, the reason is in the log.
 

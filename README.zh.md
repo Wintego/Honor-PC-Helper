@@ -6,7 +6,7 @@
 [![下载量](https://img.shields.io/github/downloads/Wintego/Honor-PC-Helper/total)](https://github.com/Wintego/Honor-PC-Helper/releases)
 [![平台](https://img.shields.io/badge/%E5%B9%B3%E5%8F%B0-Windows%2010%20%7C%2011%20x64-blue)](#系统要求)
 
-**Honor PC Helper** 在 Windows 托盘中控制荣耀笔记本的硬件：电池充电阈值、键盘背光、性能模式、屏幕刷新率、触控板振动与边缘手势、麦克风与摄像头功能键，以及来自荣耀目录的驱动更新。它直接调用荣耀 BIOS 的 WMI 接口，因此荣耀电脑管家既不必安装，也不必运行。
+**Honor PC Helper** 在 Windows 托盘中控制荣耀笔记本的硬件：电池充电阈值、键盘背光、性能模式、屏幕刷新率、关闭 NVIDIA 独立显卡（实验性）、触控板振动与边缘手势、麦克风与摄像头功能键，以及来自荣耀目录的驱动更新。它直接调用荣耀 BIOS 的 WMI 接口，因此荣耀电脑管家既不必安装，也不必运行。
 
 单个绿色 `.exe` 文件（约 49 MB，自包含）：免安装、无服务、无遥测。唯一的后台网络请求是检查程序自身的新版本（GitHub Releases）：启动 2 分钟后一次，此后每 6 小时一次。荣耀的驱动目录只在打开**驱动程序**时才会查询。
 
@@ -40,7 +40,7 @@
 
 **Fn+P** 切换高性能模式，与托盘菜单中的开关相同。
 
-背光亮度、振动强度和边缘手势会在唤醒后（包括新式待机）以及触控板重新连接后重新应用。唤醒后还会检查充电限制：若电源控制器丢失了阈值，应用会把所选区间写回去。刷新率同样会在唤醒后复核：驱动会把固件的默认值带回来。
+背光亮度、振动强度和边缘手势会在唤醒后（包括新式待机）以及触控板重新连接后重新应用。唤醒后还会检查充电限制：若电源控制器丢失了阈值，应用会把所选区间写回去。刷新率同样会在唤醒后复核：驱动会把固件的默认值带回来。独立显卡也会复核，因为固件可能在睡眠期间将其开启。
 
 界面语言跟随 Windows 显示语言：简体中文、英语、俄语。
 
@@ -93,6 +93,7 @@
 | 摄像头状态 | `HKLM\SOFTWARE\HONOR\ASvidDMFT\Settings\CameraStatus` |
 | 日志（1 MB，轮转为 `.1`） | `%LocalAppData%\HonorPCHelper\HonorPCHelper.log` |
 | 下载文件（下次启动时删除） | `%LocalAppData%\HonorPCHelper\DriverUpdates`、`…\AppUpdates` |
+| "应用已关闭 NVIDIA 显卡"标记 | `%LocalAppData%\HonorPCHelper\dgpu-restore.flag` |
 | 特权计划任务 | 任务计划程序 → `Honor PC Helper Privileged Hardware` |
 
 充电阈值和背光超时由固件自身保存，而非本程序保存。
@@ -122,6 +123,8 @@
 **菜单中缺少部分项目。** 说明这些功能未被该机型的 BIOS 或触控板暴露。
 
 **设置没有生效。** 查看 `%LocalAppData%\HonorPCHelper\HonorPCHelper.log`：每一条被拒绝的 BIOS 命令都会连同错误码一起记录。如果计划任务被删除或 exe 被移动，下一次修改会重新注册它，并弹出一次 UAC 提示。
+
+**独立显卡没有关闭，或菜单中没有"显卡"项。** 只有固件报告支持显卡热切换时才会显示该子菜单，每次启动都会检查。有应用正在使用独立显卡、任一显示器经由 NVIDIA 适配器输出（包括无线投屏和 DisplayLink 扩展坞）或处于 HUNTER 模式时，显卡保持开启。每次切换电源或唤醒后，应用最多等待 10 分钟空闲。每一次检查和命令都会记录在日志中；如果显卡表现异常，请提交 issue 并附上日志。
 
 **Fn+P 没有反映在菜单中。** 应用监听 `OemWMIEvent` 事件；若订阅未能启动，原因会记录在日志中。
 
