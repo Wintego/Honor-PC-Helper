@@ -74,7 +74,7 @@ internal static class HardwareSensorController
         var performanceMode = ReadPerformanceMode(session);
         var snapshot = new HardwareSensorSnapshot(
             DateTime.UtcNow, fan1, fan2,
-            ReadTemperature(session, 0x00), ReadTemperature(session, 0x0E),
+            ReadCpuTemperature(session), ReadTemperature(session, 0x0E),
             backlightMode, chargeStart, chargeEnd,
             fan1Target, fan2Target, performanceMode);
         HardwareSettings.SensorSnapshot = snapshot.Serialize(requestId);
@@ -135,6 +135,12 @@ internal static class HardwareSensorController
             return null;
         }
     }
+
+    // На MagicBook 14 Pro 2025 (Ultra 9 285H) зона процессора почти всегда
+    // отвечает нулём и лишь изредка настоящей температурой (issue #19).
+    // У работающего процессора 0°C не бывает, поэтому ноль показываем как "?".
+    private static int? ReadCpuTemperature(HonorWmiSession session)
+        => ReadTemperature(session, 0x00) is int value and > 0 ? value : null;
 
     private static int? ReadTemperature(HonorWmiSession session, byte zone)
     {
