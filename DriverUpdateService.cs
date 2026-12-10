@@ -643,11 +643,17 @@ internal sealed partial class DriverUpdateService
         CancellationToken cancellationToken)
     {
         var hadFailure = false;
+        // Хотя бы один регион ответил по существу, пусть и "модели нет". Тогда
+        // таймаут другого региона - не повод писать, что сервер не отвечает.
+        // Дерево товаров китайского сайта из-за пределов Китая может не
+        // ответить вовсе, и любая модель без совпадения в AP и EU получала
+        // эту ошибку (issue #17).
+        var answered = false;
         var knownOfferings = KnownSupportOfferings(machine);
         // ReadSupportPackagesAsync uses the same canonical catalog/package
         // endpoints for a known offering, so retrying it once per regional
         // product-tree endpoint only repeats an identical request.
-        var endpoints = knownOfferings.Count > 0 ? SupportEndpoints.Take(1) : SupportEndpoints;
+        var endpoints = knownOfferings.Count > 0 ? SupportEndpoints.Take(1) : RegionalSupportEndpoints();
         // Сервер каталога иногда подвисает на минуту-другую. С одним сервером
         // запасного нет, поэтому сорвавшийся запрос повторяется один раз;
         // при нескольких запасным служит следующий регион.
@@ -669,7 +675,10 @@ internal sealed partial class DriverUpdateService
                         ? knownOfferings
                         : await ResolveSupportOfferingsAsync(endpoint, machine, timeout.Token);
                     if (offerings.Count == 0)
+                    {
+                        answered = true;
                         break;
+                    }
 
                     var result = await ReadSupportPackagesAsync(
                         endpoint, offerings, components, timeout.Token);
@@ -679,6 +688,7 @@ internal sealed partial class DriverUpdateService
                             + $"{result.Updates.Count} package(s)");
                         return (result.Components, result.Updates, result.AvailableVersions, true);
                     }
+                    answered = true;
                     break;
                 }
                 catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
@@ -699,8 +709,21 @@ internal sealed partial class DriverUpdateService
                 }
             }
         }
-        AppLog.Info($"Official HONOR support has no catalog match for {machine.DeviceName}/{machine.CVersion}");
-        return ([], [], new Dictionary<int, string>(), !hadFailure);
+        AppLog.Info($"Official HONOR support has no catalog match for {machine.DeviceName}/{machine.CVersion}"
+            + (hadFailure ? (answered ? "; some regions did not answer" : "; no region answered") : string.Empty));
+        return ([], [], new Dictionary<int, string>(), answered || !hadFailure);
+    }
+
+    // Модель для китайского рынка ищется прежде всего на китайском сайте, а
+    // AP и EU из Китая могут отвечать медленно. На китайской системе CN идёт
+    // первым, чтобы не ждать таймаутов других регионов.
+    private static IEnumerable<SupportEndpoint> RegionalSupportEndpoints()
+    {
+        var chinese = string.Equals(RegionInfo.CurrentRegion.TwoLetterISORegionName, "CN", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(CultureInfo.CurrentUICulture.Name, "zh-CN", StringComparison.OrdinalIgnoreCase);
+        return chinese
+            ? SupportEndpoints.OrderByDescending(endpoint => endpoint.CountryCode == "CN")
+            : SupportEndpoints;
     }
 
     // A verified model to offering shortcut for the machine this project is
