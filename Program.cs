@@ -37,6 +37,8 @@ internal static class Program
             "--set-keyboard-backlight-timeout" => Interactive(AlsoRegister(SetKeyboardBacklightTimeout), value),
             "--set-camera-off" => Interactive(AlsoRegister(SetCameraOff), value),
             "--read-sensors" => Interactive(AlsoRegister(ReadSensors), value),
+            "--read-dgpu" => Interactive(AlsoRegister(ReadDiscreteGpu), value),
+            "--set-dgpu" => Interactive(AlsoRegister(DiscreteGpuController.Switch), value),
 
             "--apply-battery-mode" => Silent(SetBatteryMode, value),
             "--apply-power-unlock" => Silent(SetPowerUnlock, value),
@@ -209,6 +211,15 @@ internal static class Program
             return false;
 
         HardwareSensorController.ReadAndStore(requestId);
+        return true;
+    }
+
+    private static bool ReadDiscreteGpu(string? requestId)
+    {
+        if (string.IsNullOrEmpty(requestId))
+            return false;
+
+        DiscreteGpuController.ReadAndStore(requestId);
         return true;
     }
 

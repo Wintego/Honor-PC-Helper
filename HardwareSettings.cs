@@ -34,6 +34,9 @@ internal static class HardwareSettings
     private const string SkipFullScreenRefreshRateValue = "SkipRefreshRateInFullScreen";
     private const uint DefaultBatteryRefreshRate = 60;
     private const uint DefaultAcRefreshRate = 120;
+    private const string DiscreteGpuModeValue = "DiscreteGpuMode";
+    private const string DiscreteGpuSupportedValue = "DiscreteGpuHotSwitch";
+    private const string DiscreteGpuSnapshotValue = "DiscreteGpuSnapshot";
     private const string PendingHardwareCommandValue = "PendingHardwareCommand";
     private const string HardwareCommandResultValue = "HardwareCommandResult";
     private const string SensorSnapshotValue = "SensorSnapshot";
@@ -216,6 +219,33 @@ internal static class HardwareSettings
     {
         get => ReadInt(SkipFullScreenRefreshRateValue) is not { } value || value != 0;
         set => WriteInt(SkipFullScreenRefreshRateValue, value ? 1 : 0);
+    }
+
+    /// <summary>
+    /// Когда держать дискретную видеокарту выключенной. По умолчанию Both:
+    /// приложение карту не трогает.
+    /// </summary>
+    internal static DiscreteGpuMode DiscreteGpuMode
+    {
+        get => ReadEnum<DiscreteGpuMode>(DiscreteGpuModeValue) ?? DiscreteGpuMode.Both;
+        set => WriteEnum<DiscreteGpuMode>(DiscreteGpuModeValue, value);
+    }
+
+    /// <summary>
+    /// Поддерживает ли прошивка горячее переключение видеокарты (06 2B).
+    /// Перечитывается при каждом запуске; null - ещё не известно.
+    /// </summary>
+    internal static bool? DiscreteGpuSupported
+    {
+        get => ReadInt(DiscreteGpuSupportedValue) is { } value ? value != 0 : null;
+        set => WriteInt(DiscreteGpuSupportedValue, value.HasValue ? value.Value ? 1 : 0 : null);
+    }
+
+    /// <summary>Ответ привилегированного экземпляра о видеокарте: номер запроса, поддержка, состояние.</summary>
+    internal static string? DiscreteGpuSnapshot
+    {
+        get => ReadString(DiscreteGpuSnapshotValue);
+        set => WriteString(DiscreteGpuSnapshotValue, value);
     }
 
     internal static TouchpadHapticsLevel? TouchpadHaptics

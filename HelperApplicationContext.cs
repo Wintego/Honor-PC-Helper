@@ -24,6 +24,7 @@ internal sealed class HelperApplicationContext : ApplicationContext
     private readonly MicMuteService _micMute;
     private readonly CameraMuteService _cameraMute;
     private readonly RefreshRateService _refreshRate;
+    private readonly DiscreteGpuService _discreteGpu;
     private readonly ApplicationUpdateWatcher _applicationUpdates;
     private Icon _trayIcon;
     private IntPtr _tooltipText;
@@ -77,6 +78,7 @@ internal sealed class HelperApplicationContext : ApplicationContext
         _micMute = new MicMuteService();
         _cameraMute = new CameraMuteService();
         _refreshRate = new RefreshRateService();
+        _discreteGpu = new DiscreteGpuService();
         _applicationUpdates = new ApplicationUpdateWatcher();
         ApplicationUpdateWatcher.Changed += OnApplicationUpdateChanged;
         // Выбор, сделанный до появления отдельного значения в реестре,
@@ -193,6 +195,9 @@ internal sealed class HelperApplicationContext : ApplicationContext
         // входа в систему драйвер ещё применяет режим и отвечает старыми данными.
         _ = ApplyRefreshRateAfterStartupAsync();
 
+        // Видеокарту, оставленную выключенной прошлой сессией, возвращаем сразу.
+        _ = _discreteGpu.StartAsync();
+
         _ = RefreshSensorsAsync();
     }
 
@@ -227,6 +232,9 @@ internal sealed class HelperApplicationContext : ApplicationContext
         if (disposing)
         {
             _disposed = true;
+            // Первым: включение видеокарты ждёт фоновую задачу, а значок
+            // в трее пусть остаётся, пока приложение ещё работает.
+            _discreteGpu.Dispose();
             _touchpadService.Dispose();
             _powerModeEvents?.Dispose();
             _backlightSchedule.Dispose();
@@ -287,14 +295,14 @@ internal sealed class HelperApplicationContext : ApplicationContext
             TouchpadMenu.Build(touchpadSub);
         }
 
-        PowerUnlockMenu.Build(menu, UpdateTrayIcon);
-
         var displaySub = menu.AddSubMenu(
             L.T("Частота обновления", "Refresh rate", "刷新率"),
             L.T("Частота экрана при работе от батареи и от сети.",
                 "Display refresh rate on battery and on AC power.",
                 "电池供电与接通电源时的屏幕刷新率。"));
         RefreshRateMenu.Build(displaySub, () => _ = _refreshRate.ApplyAsync("menu"));
+
+        DiscreteGpuMenu.Build(menu, _discreteGpu);
 
         if (ApplicationUpdateWatcher.Available is { } applicationUpdate)
         {
@@ -307,6 +315,8 @@ internal sealed class HelperApplicationContext : ApplicationContext
                     $"Download and install Honor PC Helper {version}. The app will restart.",
                     $"下载并安装 Honor PC Helper {version}。应用程序将重新启动。"));
         }
+
+        PowerUnlockMenu.Build(menu, UpdateTrayIcon);
 
         menu.AddItem(
             L.T("Драйвера", "Drivers", "驱动程序"),
@@ -472,6 +482,8 @@ internal sealed class HelperApplicationContext : ApplicationContext
         // Драйвер после пробуждения возвращает частоту по умолчанию, поэтому
         // режим экрана проверяется заново.
         _ = ApplyRefreshRateAfterResumeAsync();
+        // Прошивка могла включить карту на время сна.
+        _discreteGpu.Request("resume");
     }
 
     private void HandleKeyboardBacklightChanged(KeyboardBacklightLevel level)
@@ -669,6 +681,7 @@ internal sealed class HelperApplicationContext : ApplicationContext
             if (!await PrivilegedHardware.TryReadSensorsTaskAsync() || _disposed || _uiDispatcher.IsDisposed)
                 return;
 
+            _discreteGpu.OnPerformanceModeRead();
             // Опрос заодно сверяет режим с прошивкой, поэтому обновляется и значок.
             _uiDispatcher.BeginInvoke(() =>
             {
@@ -800,6 +813,7 @@ internal sealed class HelperApplicationContext : ApplicationContext
         // окно UAC здесь недопустимо, режим снимается только через фоновую задачу.
         if (eventArgs.Mode == Microsoft.Win32.PowerModes.Suspend)
         {
+            _discreteGpu.Cancel();
             await DisablePerformanceModeAsync(Elevation.Never);
             return;
         }
@@ -815,6 +829,7 @@ internal sealed class HelperApplicationContext : ApplicationContext
             // Отключение и подключение зарядки - единственный повод менять
             // частоту: в остальное время выбор человека не трогается.
             _ = _refreshRate.ApplyAsync("power");
+            _discreteGpu.Request("power");
             return;
         }
 

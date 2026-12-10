@@ -168,6 +168,40 @@ internal static class PrivilegedHardware
     internal static Task<bool> TryRunPowerUnlockTaskAsync(bool enabled, Elevation elevation = Elevation.Interactive)
         => Task.Run(() => TryRunTask(elevation, "--apply-power-unlock", enabled.ToString()));
 
+    /// <summary>Поддержка и состояние дискретной видеокарты; null - прочитать не удалось.</summary>
+    internal static DiscreteGpuStatus? TryReadDiscreteGpu(Elevation elevation)
+    {
+        var requestId = Guid.NewGuid().ToString("N");
+        if (!TryRunTask(elevation, "--read-dgpu", requestId))
+            return null;
+
+        return DiscreteGpuStatus.TryParse(HardwareSettings.DiscreteGpuSnapshot, requestId, out var status)
+            ? status
+            : null;
+    }
+
+    /// <summary>
+    /// Включает или выключает дискретную видеокарту. Возвращает состояние
+    /// после команды, в том числе когда переключение не удалось: от него
+    /// зависит, нужно ли потом возвращать карту. null - состояние неизвестно.
+    /// </summary>
+    internal static DiscreteGpuStatus? TrySwitchDiscreteGpu(bool enable, Elevation elevation)
+    {
+        var requestId = Guid.NewGuid().ToString("N");
+        try
+        {
+            TryRunTask(elevation, "--apply-dgpu", $"{(enable ? "On" : "Off")},{requestId}");
+        }
+        catch (PrivilegedCommandException exception)
+        {
+            AppLog.Error($"Discrete GPU {(enable ? "on" : "off")} command failed", exception);
+        }
+
+        return DiscreteGpuStatus.TryParse(HardwareSettings.DiscreteGpuSnapshot, requestId, out var status)
+            ? status
+            : null;
+    }
+
     internal static Task<bool> TryReadSensorsTaskAsync()
         => Task.Run(() => TryReadSensorsTask(Elevation.UnlessDeclined));
 
@@ -295,6 +329,11 @@ internal static class PrivilegedHardware
             case "--read-sensors":
                 HardwareSensorController.ReadAndStore(value);
                 return true;
+            case "--read-dgpu":
+                DiscreteGpuController.ReadAndStore(value);
+                return true;
+            case "--apply-dgpu":
+                return DiscreteGpuController.Switch(value);
             default:
                 return false;
         }
