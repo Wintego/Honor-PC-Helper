@@ -23,14 +23,27 @@ internal static partial class Program
             var folder = args.FirstOrDefault() is { } path && !path.StartsWith("--") ? path : null;
             if (folder != null)
                 Directory.CreateDirectory(folder);
-            if (!args.Contains("--drivers"))
+            // Use the same UI synchronization context as the tray app. DoEvents
+            // alone can leave continuations running on a worker between windows.
+            Control.CheckForIllegalCrossThreadCalls = true;
+            Application.Idle += ExerciseWindows;
+            Application.Run();
+            void ExerciseWindows(object? sender, EventArgs e)
             {
-                foreach (var dark in new[] { true, false })
-                    Exercise(dark, 96, folder);
-                Exercise(true, 144, folder);
-                ExerciseFirstLaunch(folder);
+                Application.Idle -= ExerciseWindows;
+                try
+                {
+                    if (!args.Contains("--drivers"))
+                    {
+                        foreach (var dark in new[] { true, false })
+                            Exercise(dark, 96, folder);
+                        Exercise(true, 144, folder);
+                        ExerciseFirstLaunch(folder);
+                    }
+                    ExerciseDrivers(folder);
+                }
+                finally { Application.ExitThread(); }
             }
-            ExerciseDrivers(folder);
             Task.Run(ExerciseFileSave).GetAwaiter().GetResult();
             Console.WriteLine("Windows UI smoke passed.");
             return 0;

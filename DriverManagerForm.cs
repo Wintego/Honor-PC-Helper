@@ -19,6 +19,7 @@ internal sealed class DriverManagerForm : Form
     private readonly ApplicationUpdateService _applicationUpdateService = new();
     private readonly Panel _content = new();
     private readonly TableLayoutPanel _biosTable = CreateUpdateTable();
+    private readonly TableLayoutPanel _applicationTable = CreateUpdateTable();
     private readonly TableLayoutPanel _driversTable = CreateUpdateTable();
     private readonly Label _updatesLabel = new();
     private readonly Button _refreshButton = new();
@@ -41,7 +42,9 @@ internal sealed class DriverManagerForm : Form
     private bool _fitted;
     private bool _resourcesDisposed;
     private readonly Dictionary<int, DriverRow> _driverRows = [];
-    private LinkLabel? _applicationVersion;
+    private readonly LinkLabel _applicationVersion = new();
+    private readonly Label _applicationStatus;
+    private CancellationTokenSource? _applicationScan;
     private ApplicationUpdate? _requestedApplicationUpdate;
 
     internal sealed record DriverQueries(
@@ -72,6 +75,11 @@ internal sealed class DriverManagerForm : Form
         var biosPanel = CreatePanel(_biosTable);
         var driversTitle = CreateTitle(L.T("Драйверы и программы", "Drivers and Software", "驱动程序和软件"), false);
         var driversPanel = CreatePanel(_driversTable);
+        // The HONOR catalog can add rows after GitHub has already replied.
+        // Keep the application row independent of those table rebuilds.
+        _applicationStatus = Cell(string.Empty);
+        ConfigureApplicationRow();
+        driversPanel.Controls.Add(_applicationTable);
         ConfigureLegend();
 
         _content.Dock = DockStyle.Fill;
@@ -137,6 +145,7 @@ internal sealed class DriverManagerForm : Form
 
         _updatesLabel.Anchor = AnchorStyles.Top | AnchorStyles.Right;
         _updatesLabel.Font = BoldFont;
+        _updatesLabel.AccessibleName = L.T("Проверка драйверов и BIOS", "Driver and BIOS check", "驱动程序和 BIOS 检查");
         _updatesLabel.TextAlign = ContentAlignment.MiddleRight;
         _updatesLabel.Size = new Size(360, 36);
         _updatesLabel.ForeColor = _eco;
@@ -423,10 +432,12 @@ internal sealed class DriverManagerForm : Form
             return;
         var cancellation = _lifetime.Token;
         SetBusy(true);
-        _updatesLabel.Text = L.T("Проверка…", "Checking…", "正在检查…");
+        _updatesLabel.Text = L.T("Проверка драйверов и BIOS…", "Checking drivers and BIOS…", "正在检查驱动程序和 BIOS…");
         _updatesLabel.ForeColor = _eco;
         try
         {
+            _applicationScan?.Cancel();
+            ShowApplicationVersion(null, checking: true);
             // Re-enumerate on every refresh, including after a driver import.
             // Neither the local inventory nor a failed network request is cached.
             IReadOnlyList<DriverComponent> components = [];
@@ -441,11 +452,16 @@ internal sealed class DriverManagerForm : Form
                 AppLog.Error("Driver device inventory failed", ex);
             }
             cancellation.ThrowIfCancellationRequested();
-            RenderRows(components, [], null);
+            RenderRows(components, []);
             if (_requestedApplicationUpdate != null)
+            {
+                _updatesLabel.Text = L.T("Драйверы не проверялись", "Drivers not checked", "未检查驱动程序");
+                _updatesLabel.ForeColor = _muted;
                 return;
+            }
 
-            var applicationTask = CheckApplicationAsync(cancellation);
+            // A slow GitHub request must not keep the HONOR results or refresh button waiting.
+            _ = RefreshApplicationAsync(cancellation);
             DriverCheckResult? drivers = null;
             if (haveInventory)
             {
@@ -458,27 +474,22 @@ internal sealed class DriverManagerForm : Form
                     AppLog.Error("HONOR catalog unavailable", ex);
                 }
             }
-            var application = await applicationTask;
             cancellation.ThrowIfCancellationRequested();
-            if (application != null)
-                ApplicationUpdateWatcher.Publish(application.Update);
 
             var updates = drivers?.Updates ?? [];
             if (drivers != null && drivers.Components.Any(c => c.Id > 0 && c.Id is not 87 and not 88
                 && !_driverRows.ContainsKey(c.Id)))
-                RenderRows(drivers.Components, updates, application);
-            ApplyUpdates(updates, application);
+                RenderRows(drivers.Components, updates);
+            ApplyDriverUpdates(updates);
 
-            var count = updates.Count(u => u.IsUpdate && _driverRows.ContainsKey(u.Component.Id))
-                + (application?.Update == null ? 0 : 1);
-            var partial = !haveInventory ? L.T("Нет списка устройств", "No device list", "无法获取设备列表")
-                : drivers is not { IsComplete: true } ? L.T("HONOR недоступен", "HONOR unavailable", "荣耀服务不可用")
-                : application == null ? L.T("Нет данных о программе", "App status unknown", "程序版本未知") : null;
-            _updatesLabel.Text = partial != null
-                ? count > 0 ? $"{partial} · +{count}" : partial
-                : count == 0 ? L.T("Новых обновлений нет", "No new updates", "没有新更新")
-                    : L.T($"Новых обновлений: {count}", $"New updates: {count}", $"新更新：{count}");
-            _updatesLabel.ForeColor = count > 0 ? _turbo : partial == null ? _eco : _muted;
+            var count = updates.Count(u => u.IsUpdate && _driverRows.ContainsKey(u.Component.Id));
+            var complete = drivers is { IsComplete: true };
+            _updatesLabel.Text = !haveInventory ? L.T("Нет списка устройств", "No device list", "无法获取设备列表")
+                : !complete && count == 0 ? L.T("HONOR недоступен", "HONOR unavailable", "荣耀服务不可用")
+                : !complete ? L.T($"Неполная проверка · найдено {count}", $"Partial scan · {count} found", $"检查未完成 · 已找到 {count} 个更新")
+                : count > 0 ? L.T($"Обновления драйверов и BIOS ({count})", $"Driver and BIOS updates · {count}", $"驱动程序和 BIOS 更新 · {count}")
+                : L.T("Обновлений драйверов и BIOS не найдено", "No driver or BIOS updates found", "未发现驱动程序或 BIOS 更新");
+            _updatesLabel.ForeColor = count > 0 ? _turbo : complete ? _eco : _muted;
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
         catch (Exception ex)
@@ -497,14 +508,27 @@ internal sealed class DriverManagerForm : Form
         }
     }
 
-    private async Task<ApplicationUpdateCheck?> CheckApplicationAsync(CancellationToken cancellation)
+    private async Task RefreshApplicationAsync(CancellationToken cancellation)
     {
-        try { return await _queries.Application(cancellation); }
+        using var scan = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+        _applicationScan = scan;
+        try
+        {
+            var check = await _queries.Application(scan.Token);
+            if (scan.IsCancellationRequested) return;
+            ApplicationUpdateWatcher.Publish(check);
+            ShowApplicationVersion(check);
+        }
         catch (Exception ex)
         {
-            if (!cancellation.IsCancellationRequested)
-                AppLog.Error("Application update check failed", ex);
-            return null;
+            if (scan.IsCancellationRequested) return;
+            AppLog.Error("Application update check failed", ex);
+            ShowApplicationVersion(null);
+        }
+        finally
+        {
+            if (_applicationScan == scan)
+                _applicationScan = null;
         }
     }
 
@@ -524,10 +548,7 @@ internal sealed class DriverManagerForm : Form
         }
     }
 
-    private void RenderRows(
-        IReadOnlyList<DriverComponent> components,
-        IReadOnlyList<DriverUpdate> updates,
-        ApplicationUpdateCheck? applicationCheck)
+    private void RenderRows(IReadOnlyList<DriverComponent> components, IReadOnlyList<DriverUpdate> updates)
     {
         SuspendLayout();
         try
@@ -535,12 +556,10 @@ internal sealed class DriverManagerForm : Form
             ClearTable(_biosTable);
             ClearTable(_driversTable);
             _driverRows.Clear();
-            _applicationVersion = null;
             var updatesById = updates.GroupBy(update => update.Component.Id)
                 .ToDictionary(group => group.Key, group => group.First());
             var bios = components.FirstOrDefault(component => component.Id == 23);
             if (bios is not null) AddRow(_biosTable, bios, updatesById.GetValueOrDefault(23));
-            AddApplicationRow(_driversTable, applicationCheck);
             foreach (var component in components
                          .Where(c => c.Id > 0 && c.Id != 23 && c.Id is not 87 and not 88)
                          .OrderBy(Category).ThenBy(c => c.DisplayName))
@@ -606,61 +625,87 @@ internal sealed class DriverManagerForm : Form
     /// </summary>
     internal void RequestApplicationUpdate(ApplicationUpdate update)
     {
-        if (_applicationVersion is { Enabled: false })
+        if (!_applicationVersion.Enabled)
             return;
         _requestedApplicationUpdate = update;
-        if (!_busy && _applicationVersion is not null)
+        if (!_busy)
             StartRequestedApplicationUpdate();
     }
 
     private void StartRequestedApplicationUpdate()
     {
-        if (_busy || _applicationVersion is null)
+        if (_busy)
             return;
         var update = _requestedApplicationUpdate;
         _requestedApplicationUpdate = null;
         // Отключённая ссылка означает, что загрузка уже идёт.
-        if (update is null || IsDisposed || _applicationVersion is not { Enabled: true } link)
+        if (update is null || IsDisposed || !_applicationVersion.Enabled)
             return;
-        _ = DownloadApplicationUpdateAsync(update, link);
+        _applicationScan?.Cancel();
+        ShowApplicationVersion(new ApplicationUpdateCheck(update.Version, update));
+        _ = DownloadApplicationUpdateAsync(update, _applicationVersion);
     }
 
-    private void AddApplicationRow(TableLayoutPanel table, ApplicationUpdateCheck? check)
+    private void ConfigureApplicationRow()
     {
-        var row = table.RowCount++;
-        table.RowStyles.Add(new RowStyle(SizeType.Absolute, Math.Max(40, Font.Height + 16)));
-        table.Controls.Add(Cell(L.T("Программа", "Software", "软件")), 0, row);
-        table.Controls.Add(Cell("Honor PC Helper"), 1, row);
-        table.Controls.Add(Cell(string.Empty), 2, row);
-
-        var update = check?.Update;
-        var displayedVersion = update?.Version ?? check?.LatestVersion ?? _applicationUpdateService.CurrentVersion;
-        var version = new LinkLabel
+        _applicationTable.BackColor = _background;
+        _applicationTable.ForeColor = _foreground;
+        _applicationTable.RowCount = 1;
+        _applicationTable.RowStyles.Add(new RowStyle(SizeType.Absolute, Math.Max(40, Font.Height + 16)));
+        _applicationTable.Controls.Add(Cell(L.T("Программа", "Software", "软件")), 0, 0);
+        _applicationTable.Controls.Add(Cell("Honor PC Helper"), 1, 0);
+        _applicationTable.Controls.Add(_applicationStatus, 2, 0);
+        _applicationStatus.AccessibleName = L.T("Обновление программы", "App update", "应用更新");
+        _applicationVersion.AccessibleName = L.T("Версия программы", "App version", "应用版本");
+        _applicationVersion.Dock = DockStyle.Fill;
+        _applicationVersion.AutoEllipsis = true;
+        _applicationVersion.TextAlign = ContentAlignment.MiddleLeft;
+        _applicationVersion.Padding = new Padding(2, 3, 3, 2);
+        _applicationVersion.Font = LinkFont;
+        _applicationVersion.LinkClicked += async (_, _) =>
         {
-            Text = displayedVersion.ToString(3),
-            Dock = DockStyle.Fill,
-            AutoEllipsis = true,
-            TextAlign = ContentAlignment.MiddleLeft,
-            Padding = new Padding(2, 3, 3, 2),
-            Font = LinkFont,
-            LinkColor = check == null ? _muted : update is null ? _eco : _turbo,
-            ActiveLinkColor = check == null ? _muted : update is null ? _eco : _turbo,
-            Cursor = update is null ? Cursors.Default : Cursors.Hand,
-            LinkBehavior = update is null ? LinkBehavior.NeverUnderline : LinkBehavior.AlwaysUnderline
+            if (_applicationVersion.Tag is ApplicationUpdate update)
+                await DownloadApplicationUpdateAsync(update, _applicationVersion);
         };
-        version.Tag = update;
-        version.LinkClicked += async (_, _) =>
-        {
-            if (version.Tag is ApplicationUpdate applicationUpdate)
-                await DownloadApplicationUpdateAsync(applicationUpdate, version);
-        };
-        table.Controls.Add(version, 4, row);
-        _applicationVersion = version;
+        _applicationTable.Controls.Add(_applicationVersion, 4, 0);
     }
 
-    private void ApplyUpdates(
-        IReadOnlyList<DriverUpdate> updates,
-        ApplicationUpdateCheck? applicationCheck)
+    private void ShowApplicationVersion(ApplicationUpdateCheck? check, bool checking = false)
+    {
+        var installed = _applicationUpdateService.CurrentVersion.ToString(3);
+        var update = check?.Update;
+        var verified = check?.LatestVersion != null;
+        var (status, hint) = check switch
+        {
+            null when checking => (L.T("Проверка…", "Checking…", "正在检查…"), string.Empty),
+            null => (L.T("Не проверено", "Not checked", "未检查"),
+                L.T("Не удалось проверить версию программы на GitHub.",
+                    "Could not check the app version on GitHub.", "无法在 GitHub 上检查应用版本。")),
+            { LatestVersion: null } => (L.T("Нет стабильного релиза", "No stable release", "暂无正式版"),
+                L.T("GitHub не вернул стабильный релиз. Показана установленная версия.",
+                    "No stable release was found on GitHub. Showing the installed version.", "GitHub 暂无正式版，显示已安装的版本。")),
+            { Update: { } available } => (L.T("Доступно обновление", "Update available", "有可用更新"),
+                L.T($"Установлено {installed}. Нажмите, чтобы обновить Honor PC Helper до {available.Version}.",
+                    $"Installed {installed}. Click to update Honor PC Helper to {available.Version}.",
+                    $"已安装 {installed}。点击将 Honor PC Helper 更新至 {available.Version}。")),
+            _ => (L.T("Актуально", "Up to date", "已是最新版本"),
+                L.T($"Установлено {installed}. Стабильная версия на GitHub {check.LatestVersion}.",
+                    $"Installed {installed}. Stable version on GitHub {check.LatestVersion}.",
+                    $"已安装 {installed}。GitHub 正式版为 {check.LatestVersion}。"))
+        };
+        _applicationStatus.Text = status;
+        _applicationStatus.AccessibleDescription = hint;
+        _applicationVersion.Text = update?.Version.ToString(3) ?? installed;
+        _applicationVersion.LinkColor = !verified ? _muted : update == null ? _eco : _turbo;
+        _applicationVersion.ActiveLinkColor = _applicationVersion.LinkColor;
+        _applicationVersion.Cursor = update == null ? Cursors.Default : Cursors.Hand;
+        _applicationVersion.LinkBehavior = update == null ? LinkBehavior.NeverUnderline : LinkBehavior.AlwaysUnderline;
+        _applicationVersion.Tag = update;
+        _toolTip.SetToolTip(_applicationStatus, hint);
+        _toolTip.SetToolTip(_applicationVersion, hint);
+    }
+
+    private void ApplyDriverUpdates(IReadOnlyList<DriverUpdate> updates)
     {
         _biosTable.SuspendLayout();
         _driversTable.SuspendLayout();
@@ -684,24 +729,6 @@ internal sealed class DriverManagerForm : Form
                         $"Available: {update.Version}\nInstalled: {installedVersion}",
                         $"可用版本：{update.Version}\n已安装：{installedVersion}"));
             }
-
-            if (_applicationVersion is null) return;
-            var applicationUpdate = applicationCheck?.Update;
-            var displayedVersion = applicationUpdate?.Version ?? applicationCheck?.LatestVersion
-                ?? _applicationUpdateService.CurrentVersion;
-            _applicationVersion.Text = displayedVersion.ToString(3);
-            _applicationVersion.LinkColor = applicationCheck == null ? _muted : applicationUpdate is null ? _eco : _turbo;
-            _applicationVersion.ActiveLinkColor = _applicationVersion.LinkColor;
-            _applicationVersion.Cursor = applicationUpdate is null ? Cursors.Default : Cursors.Hand;
-            _applicationVersion.LinkBehavior = applicationUpdate is null
-                ? LinkBehavior.NeverUnderline : LinkBehavior.AlwaysUnderline;
-            _applicationVersion.Tag = applicationUpdate;
-            _toolTip.SetToolTip(_applicationVersion, applicationUpdate is null
-                ? string.Empty
-                : L.T(
-                    $"Нажмите, чтобы скачать и установить Honor PC Helper {applicationUpdate.Version}.",
-                    $"Click to download and install Honor PC Helper {applicationUpdate.Version}.",
-                    $"点击下载并安装 Honor PC Helper {applicationUpdate.Version}。"));
         }
         finally
         {
@@ -855,7 +882,7 @@ internal sealed class DriverManagerForm : Form
 
     private void FitWindowToRows()
     {
-        var desiredClientHeight = _biosTable.PreferredSize.Height + _driversTable.PreferredSize.Height
+        var desiredClientHeight = _biosTable.PreferredSize.Height + _driversTable.PreferredSize.Height + _applicationTable.PreferredSize.Height
             + 60 + DriversTitleHeight + _legend.Height + _progress.Height + 34;
         var area = Screen.FromControl(this).WorkingArea;
         var chrome = Height - ClientSize.Height;

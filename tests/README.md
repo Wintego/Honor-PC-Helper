@@ -12,7 +12,7 @@ dotnet run --project tests/WindowsSmoke -c Release -- --verify-package dist/Hono
 
 **Logic** links the production source files into a cross-platform test project. The test doubles replace the Windows registry, task scheduler, WMI and display driver. Tests exercise recovery after sleep, power changes, charging, profile selection, settings validation, graph history and the release channel.
 
-**WindowsSmoke** opens real WinForms controls with simulated readings and a local driver catalog. It exercises two window sizes, the light and dark themes at 96 DPI, the dark theme at 144 DPI, keyboard actions, charge input, profile selection, sensor access, driver refresh and cancellation. It never installs a driver, changes firmware settings or contacts the update servers.
+**WindowsSmoke** opens real WinForms controls with simulated readings and a local driver catalog. It exercises two window sizes, the light and dark themes at 96 DPI, the dark theme at 144 DPI, keyboard actions, charge input, profile selection, sensor access, driver refresh and cancellation. The driver window also runs with a missing stable release, a failed or delayed GitHub request and an app-only update. Each case checks the HONOR results independently. It never installs a driver, changes firmware settings or contacts the update servers.
 
 For screenshots on an interactive desktop, replace `--no-capture` with an empty output directory. Keep other windows away from the test windows. The captures contain simulated data.
 

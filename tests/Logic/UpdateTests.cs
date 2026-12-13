@@ -1,3 +1,4 @@
+using System.Net;
 using System.Text.Json;
 
 namespace HonorPCHelper;
@@ -35,6 +36,53 @@ public sealed class UpdateTests
         Assert.Null(Parse(tag: "v1.20"));
         Assert.Null(Parse(tag: "v2.0.0-rc1"));
         Assert.Null(Parse(tag: "v1.18.0")!.Update);
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.NotFound, true)]
+    [InlineData(HttpStatusCode.Forbidden, false)]
+    [InlineData(HttpStatusCode.TooManyRequests, false)]
+    [InlineData(HttpStatusCode.BadGateway, false)]
+    public async Task MissingStableReleaseIsDistinctFromFailedChecks(HttpStatusCode status, bool noStableRelease)
+    {
+        using var response = new HttpResponseMessage(status) { Content = new StringContent("not a release") };
+        var check = await ReleaseChannel.ReadAsync(response, new Version(1, 18, 1), CancellationToken.None);
+        if (noStableRelease)
+            Assert.Same(ApplicationUpdateCheck.NoStableRelease, check);
+        else
+            Assert.Null(check);
+    }
+
+    [Fact]
+    public async Task SuccessfulVersionCheckStillUsesTheStableChannel()
+    {
+        using var response = new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent("""{"tag_name":"v1.18.0","prerelease":false}""")
+        };
+        var check = await ReleaseChannel.ReadAsync(response, new Version(1, 18, 1), CancellationToken.None);
+        Assert.Equal(new Version(1, 18, 0), check?.LatestVersion);
+        Assert.Null(check?.Update);
+    }
+
+    [Fact]
+    public void InconclusiveChecksKeepTheLastVerifiedUpdate()
+    {
+        var newer = Parse()!;
+        var current = Parse(tag: "v1.18.0")!;
+        try
+        {
+            ApplicationUpdateWatcher.Publish(newer);
+            ApplicationUpdateWatcher.Publish(null);
+            ApplicationUpdateWatcher.Publish(ApplicationUpdateCheck.NoStableRelease);
+            Assert.NotNull(newer.Update);
+            Assert.Equal(newer.Update, ApplicationUpdateWatcher.Available);
+        }
+        finally
+        {
+            ApplicationUpdateWatcher.Publish(current);
+        }
+        Assert.Null(ApplicationUpdateWatcher.Available);
     }
 
     [Theory]

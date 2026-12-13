@@ -30,8 +30,12 @@ internal sealed class ApplicationUpdateWatcher : IDisposable
     /// проверка там свежее фоновой, поэтому её результат тоже гасит или
     /// зажигает точку на значке.
     /// </summary>
-    internal static void Publish(ApplicationUpdate? update)
+    internal static void Publish(ApplicationUpdateCheck? check)
     {
+        // Keep the last verified result until GitHub supplies a version to compare.
+        if (check?.LatestVersion is null)
+            return;
+        var update = check.Update;
         lock (Gate)
         {
             if (_available == update)
@@ -57,10 +61,7 @@ internal sealed class ApplicationUpdateWatcher : IDisposable
             try
             {
                 await Task.Delay(delay, cancellationToken);
-                // Null - GitHub не ответил по существу: прежнее состояние точки остаётся.
-                var check = await checkForUpdates(cancellationToken);
-                if (check is not null)
-                    Publish(check.Update);
+                Publish(await checkForUpdates(cancellationToken));
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {

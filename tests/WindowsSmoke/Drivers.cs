@@ -93,7 +93,88 @@ internal static partial class Program
         closing.Close();
         PumpUntil(() => blocked.Task.IsCanceled);
         Require(apps == 2 && catalogs == 2, "Closing a loading window started another query");
+        ExerciseIndependentChecks(folder);
         Console.WriteLine("Driver window: refresh, scroll, hidden serial, service isolation and cancellation OK.");
+    }
+
+    private static void ExerciseIndependentChecks(string? folder)
+    {
+        var installed = new ApplicationUpdateService().CurrentVersion.ToString(3);
+        var wifi = new DriverComponent(15, "WiFi", "Wi-Fi", "1.0.0", "Driver");
+        var bios = new DriverComponent(23, "BIOS", "BIOS", "1.0.0", "BIOS");
+        var package = new DriverUpdate(wifi, "2.0.0", "1", "https://example.invalid/", 10, null);
+        var app = new ApplicationUpdate(new Version(99, 0, 0), ReleaseChannel.Latest, ReleaseChannel.Latest, 10, new string('f', 64));
+        var newer = new ApplicationUpdateCheck(app.Version, app);
+        var pending = new TaskCompletionSource<ApplicationUpdateCheck?>();
+        var onClose = new TaskCompletionSource<ApplicationUpdateCheck?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var calls = 0;
+        var canceled = false;
+        Task<ApplicationUpdateCheck?> Query(CancellationToken token)
+        {
+            switch (++calls)
+            {
+                case 1: return Task.FromResult<ApplicationUpdateCheck?>(ApplicationUpdateCheck.NoStableRelease);
+                case 2: return Task.FromException<ApplicationUpdateCheck?>(new HttpRequestException("Simulated network outage"));
+                case 3:
+                    token.Register(() => canceled = true);
+                    return pending.Task;
+                case 4: return Task.FromResult<ApplicationUpdateCheck?>(newer);
+                case 6:
+                    token.Register(() => onClose.TrySetCanceled(token));
+                    return onClose.Task;
+                default: return Task.FromResult<ApplicationUpdateCheck?>(new(new Version(1, 0, 0), null));
+            }
+        }
+
+        var queries = new DriverManagerForm.DriverQueries(
+            _ => Task.FromResult<IReadOnlyList<DriverComponent>>([wifi]),
+            (_, _) => Task.FromResult(new DriverCheckResult([wifi, bios], calls == 2 ? [package] : [],
+                new Dictionary<int, string> { [15] = calls == 2 ? "2.0.0" : "1.0.0" }, calls != 5)),
+            Query, () => throw new InvalidOperationException("Unexpected serial lookup"));
+        using var form = new DriverManagerForm(queries);
+        form.Show();
+        T Named<T>(string name) where T : Control => Descendants(form).OfType<T>().Single(c => c.AccessibleName == name);
+        var refresh = Named<Button>(L.T("Обновить список", "Refresh list", "刷新列表"));
+        var summary = Named<Label>(L.T("Проверка драйверов и BIOS", "Driver and BIOS check", "驱动程序和 BIOS 检查"));
+        var status = Named<Label>(L.T("Обновление программы", "App update", "应用更新"));
+        var version = Named<LinkLabel>(L.T("Версия программы", "App version", "应用版本"));
+        void Scan(int expected)
+        {
+            if (expected > 1) refresh.PerformClick();
+            PumpUntil(() => calls == expected && refresh.Enabled);
+        }
+
+        Scan(1);
+        var noDrivers = L.T("Обновлений драйверов и BIOS не найдено", "No driver or BIOS updates found", "未发现驱动程序或 BIOS 更新");
+        Require(summary.Text == noDrivers, $"Missing stable release hid a successful driver check: {summary.Text}");
+        Require(status.Text == L.T("Нет стабильного релиза", "No stable release", "暂无正式版") &&
+            version.Text == installed && version.Tag == null, "Wrong version or status for a prerelease-only repository");
+        if (folder != null) Capture(form, Path.Combine(folder, "drivers-no-stable.png"));
+        form.Size = form.MinimumSize;
+        Application.DoEvents();
+        if (folder != null) Capture(form, Path.Combine(folder, "drivers-no-stable-small.png"));
+
+        Scan(2);
+        Require(summary.Text == L.T("Обновления драйверов и BIOS (1)", "Driver and BIOS updates · 1", "驱动程序和 BIOS 更新 · 1") &&
+            Descendants(form).OfType<LinkLabel>().Any(l => ReferenceEquals(l.Tag, package)), "App lookup failure hid an available driver");
+        Require(status.Text == L.T("Не проверено", "Not checked", "未检查") && version.Text == installed &&
+            version.Tag == null, "A network failure must not claim the app is current");
+        Scan(3);
+        Require(!pending.Task.IsCompleted && summary.Text == noDrivers, "GitHub blocked the HONOR result");
+        Scan(4);
+        Require(canceled, "Refresh did not cancel the previous GitHub request");
+        pending.SetResult(null);
+        Application.DoEvents();
+        Require(summary.Text == noDrivers && ReferenceEquals(version.Tag, app) && version.Text == "99.0.0",
+            "An app update changed the driver count or a late reply overwrote the newer check");
+        Scan(5);
+        Require(summary.Text == L.T("HONOR недоступен", "HONOR unavailable", "荣耀服务不可用") &&
+            version.Text == installed && version.Tag == null && status.Text == L.T("Актуально", "Up to date", "已是最新版本"),
+            "HONOR failure hid the app status or an older published version replaced the installed version");
+        Scan(6);
+        form.Close();
+        Require(onClose.Task.IsCanceled, "Closing the window left the GitHub request running");
+        Console.WriteLine("Driver and app checks: no stable release, outage, slow and stale replies, app-only update OK.");
     }
 
     private static async Task ExerciseFileSave()

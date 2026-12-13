@@ -102,7 +102,7 @@ The left-edge brightness gesture additionally needs a one-time permission on the
 - **The installer is never started for you.** You get a verified file and decide whether to run it.
 - **Driver export and import.** The buttons in the list header save every third-party driver in the system to a single zip (`pnputil /export-driver`) and put them back from such an archive or from a single `.inf` (`pnputil /add-driver … /subdirs /install`). Both run in a child process elevated once per operation through UAC; after an import the list is rebuilt, and a required restart is reported separately.
 
-The same window shows the Honor PC Helper version and offers the update when a newer release exists.
+The header counts driver and BIOS updates from HONOR. The Honor PC Helper row checks GitHub separately. If GitHub is unreachable or no stable release is available, this row shows the installed version in grey. You can still use the driver list and refresh it while GitHub responds.
 
 ## Updating the app
 
