@@ -13,7 +13,7 @@ internal readonly record struct HardwareSensorSnapshot(
     int? Fan2TargetRpm,
     int? PerformanceMode)
 {
-    internal bool IsFresh => DateTime.UtcNow - SampledAt < TimeSpan.FromSeconds(30);
+    internal bool IsFresh => (DateTime.UtcNow - SampledAt).TotalSeconds is >= 0 and < 30;
 
     internal string Serialize(string requestId)
         => string.Join('|', requestId, SampledAt.Ticks, Fan1Rpm, Fan2Rpm, CpuTemperature,
@@ -25,7 +25,8 @@ internal readonly record struct HardwareSensorSnapshot(
         snapshot = default;
         var parts = value?.Split('|');
         // Девять полей пишут прежние версии: фоновая задача может ещё указывать на старый файл.
-        if (parts is not { Length: 9 or 12 } || !long.TryParse(parts[1], out var ticks))
+        if (parts is not { Length: 9 or 12 } || !long.TryParse(parts[1], out var ticks)
+            || ticks < DateTime.MinValue.Ticks || ticks > DateTime.MaxValue.Ticks)
             return false;
 
         var extended = parts.Length == 12;
@@ -49,7 +50,6 @@ internal static class HardwareSensorController
     private const ulong FanSpeedGetCommand = 0x00000802;
     private const ulong TemperatureGetCommand = 0x00000202;
     private const ulong KeyboardBacklightModeGetCommand = 0x00001306;
-    private const ulong BatteryThresholdsGetCommand = 0x00001103;
     private const ulong PerformanceModeGetCommand = 0x00000E04;
 
     // EC обновляет обороты раз в секунду, и чтение посреди обновления даёт
@@ -95,9 +95,11 @@ internal static class HardwareSensorController
             0x04 => KeyboardBacklightLevel.High,
             _ => HardwareSettings.KeyboardBacklight
         };
-        HardwareSettings.BatteryProtection =
-            BatteryProtectionController.FromThresholds(chargeStart, chargeEnd)
-            ?? HardwareSettings.BatteryProtection;
+        if (chargeStart.HasValue && chargeEnd.HasValue)
+        {
+            var range = new ChargeRange(chargeStart.Value, chargeEnd.Value);
+            HardwareSettings.BatteryProtection = range.IsValid ? range : null;
+        }
     }
 
     // Ответ 02 08: байты 1-2 - фактические обороты, 3-4 - целевые, на которые выводит прошивка.
@@ -117,7 +119,7 @@ internal static class HardwareSensorController
         }
     }
 
-    private static int? ReadPerformanceMode(HonorWmiSession session)
+    internal static int? ReadPerformanceMode(HonorWmiSession session)
     {
         try
         {
@@ -161,7 +163,7 @@ internal static class HardwareSensorController
     {
         try
         {
-            var output = session.Call(BatteryThresholdsGetCommand);
+            var output = session.Call(BatteryProtectionController.GetThresholdsCommand);
             var start = output.Length > 1 ? (int?)output[1] : null;
             var end = output.Length > 2 ? (int?)output[2] : null;
             return (start, end);

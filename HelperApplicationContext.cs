@@ -2,7 +2,7 @@ using System.Diagnostics;
 
 namespace HonorPCHelper;
 
-internal sealed class HelperApplicationContext : ApplicationContext
+internal sealed partial class HelperApplicationContext : ApplicationContext, ICenterHost
 {
     private const int SensorRefreshIntervalMilliseconds = 5_000;
     // Мышь над иконкой трея генерирует поток событий, а сборка подсказки читает
@@ -13,6 +13,10 @@ internal sealed class HelperApplicationContext : ApplicationContext
     private const int NotificationTimeoutMilliseconds = 3_000;
 
     private readonly MessageWindow _window;
+    private readonly KeyRouter _keys;
+    private readonly ProfileService _profiles;
+    private ControlPreferences _preferences = PreferenceStore.Load();
+    private bool? _lastPower;
     private readonly Control _uiDispatcher;
     private readonly NotifyIcon _notifyIcon;
     private readonly System.Windows.Forms.Timer _trayHoverTimer;
@@ -40,6 +44,7 @@ internal sealed class HelperApplicationContext : ApplicationContext
     private IntPtr _displayNotification;
     private IntPtr _hidNotification;
     private readonly System.Windows.Forms.Timer _deviceChangeTimer;
+    private readonly System.Windows.Forms.Timer _maintenanceTimer = new() { Interval = 60_000 };
     private Point _lastTrayMousePosition;
     private string _tooltipCache = string.Empty;
     private long _lastTooltipUpdate;
@@ -49,16 +54,20 @@ internal sealed class HelperApplicationContext : ApplicationContext
     // драйвера по восстановлению вывода, поэтому частота проверяется позже.
     private const int StartupRefreshRateDelayMilliseconds = 15_000;
     private const int ResumeRefreshRateDelayMilliseconds = 3_000;
-    // Перечень драйверов (Win32_PnPSignedDriver) - самый тяжёлый запрос WMI
-    // приложения. Сразу после входа в систему он соперничал бы с автозагрузкой,
-    // поэтому собирается с задержкой - или сразу, если окно драйверов
-    // открыли раньше.
-    private static readonly TimeSpan DriverInventoryDelay = TimeSpan.FromMinutes(1);
-    private readonly Lazy<Task<IReadOnlyList<DriverComponent>>> _driverComponents = new(StartDriverInventory);
 
     internal HelperApplicationContext()
     {
-        _window = new MessageWindow(OnMenuTooltip, OnDisplayResume, OnHidDeviceChange);
+        _window = new MessageWindow(OnMenuTooltip, OnDisplayResume, OnHidDeviceChange, DispatchKey);
+        _keys = new KeyRouter(_window.Handle, InvokeKeyAction);
+        try { _keys.Configure(_preferences.Keys); }
+        catch (InvalidOperationException ex)
+        {
+            AppLog.Error("Global shortcut registration failed", ex);
+            var available = _preferences.Keys with { F10 = KeyAction.None, F11 = KeyAction.None };
+            _preferences = _preferences with { Keys = available };
+            _keys.Configure(available);
+        }
+        _lastPower = OnAcPower();
         _uiDispatcher = new Control();
         _ = _uiDispatcher.Handle;
         _tooltipHandle = NativeMethods.CreateWindowEx(
@@ -74,10 +83,17 @@ internal sealed class HelperApplicationContext : ApplicationContext
             0, 0, 0, 0,
             NativeMethods.SwpNoMove | NativeMethods.SwpNoSize | NativeMethods.SwpNoActivate);
         _backlightSchedule = new BacklightScheduleService();
-        _batteryProtection = new BatteryProtectionService();
+        _batteryProtection = new BatteryProtectionService(OnAcPower);
         _micMute = new MicMuteService();
         _cameraMute = new CameraMuteService();
         _refreshRate = new RefreshRateService();
+        _profiles = new ProfileService(_backlightSchedule, _refreshRate, OnAcPower, OnProfileApplied);
+        _maintenanceTimer.Tick += (_, _) =>
+        {
+            _ = _batteryProtection.RestoreTopUpIfDueAsync();
+            _ = _profiles.EvaluateAsync(_preferences.Profiles);
+        };
+        _maintenanceTimer.Start();
         _discreteGpu = new DiscreteGpuService();
         _applicationUpdates = new ApplicationUpdateWatcher();
         ApplicationUpdateWatcher.Changed += OnApplicationUpdateChanged;
@@ -117,21 +133,7 @@ internal sealed class HelperApplicationContext : ApplicationContext
             _window.Handle, NativeMethods.GuidConsoleDisplayState, NativeMethods.DeviceNotifyWindowHandle);
 
         _backlightSchedule.Start();
-        _ = Task.Delay(DriverInventoryDelay).ContinueWith(
-            _ => _disposed ? null : _driverComponents.Value,
-            TaskScheduler.Default);
         _ = Task.Run(StartHardwareServices);
-    }
-
-    private static Task<IReadOnlyList<DriverComponent>> StartDriverInventory()
-    {
-        var task = new DriverUpdateService().BuildDeviceListAsync();
-        _ = task.ContinueWith(
-            completed => AppLog.Error("Background driver device inventory failed", completed.Exception!),
-            CancellationToken.None,
-            TaskContinuationOptions.OnlyOnFaulted,
-            TaskScheduler.Default);
-        return task;
     }
 
     /// <summary>
@@ -161,9 +163,9 @@ internal sealed class HelperApplicationContext : ApplicationContext
             var events = new PowerModeEventService(
                 HandlePowerModeChanged,
                 HandleKeyboardBacklightChanged,
-                HandleMicMuteKey,
-                HandleCameraKey,
-                HandleScreenshotKey,
+                () => DispatchKey(7),
+                () => DispatchKey(8),
+                () => DispatchKey(12),
                 ShouldIgnoreBacklightEvent);
             events.Start();
             _powerModeEvents = events;
@@ -184,11 +186,7 @@ internal sealed class HelperApplicationContext : ApplicationContext
         }
 
         _applicationUpdates.Start();
-
-        // Право записи выключателя камеры выдаётся заранее и в стороне от
-        // остального запуска: секунда на привилегированную задачу иначе
-        // доставалась первому нажатию F8.
-        _ = Task.Run(_cameraMute.Prepare);
+        _ = _batteryProtection.RestoreTopUpIfDueAsync();
 
         // При загрузке система выставляет частоту из прошивки - на батарее это
         // 120 Гц, даже если человек выбрал 60. Проверка отложена: сразу после
@@ -210,7 +208,9 @@ internal sealed class HelperApplicationContext : ApplicationContext
         if (_disposed)
             return;
 
-        await _refreshRate.ApplyAsync("startup");
+        await _profiles.EvaluateAsync(_preferences.Profiles);
+        if (!_disposed && _refreshRate.ProfileRate == 0)
+            await _refreshRate.ApplyAsync("startup");
     }
 
     /// <summary>
@@ -234,6 +234,10 @@ internal sealed class HelperApplicationContext : ApplicationContext
             _disposed = true;
             // Первым: включение видеокарты ждёт фоновую задачу, а значок
             // в трее пусть остаётся, пока приложение ещё работает.
+            _center?.Dispose();
+            _warmth.Dispose();
+            _keys.Dispose();
+            _profiles.Dispose();
             _discreteGpu.Dispose();
             _touchpadService.Dispose();
             _powerModeEvents?.Dispose();
@@ -260,6 +264,7 @@ internal sealed class HelperApplicationContext : ApplicationContext
             _uiDispatcher.Dispose();
             _trayHoverTimer.Dispose();
             _deviceChangeTimer.Dispose();
+            _maintenanceTimer.Dispose();
             _notifyIcon.Visible = false;
             _notifyIcon.Dispose();
             _window.DestroyHandle();
@@ -271,12 +276,16 @@ internal sealed class HelperApplicationContext : ApplicationContext
     {
         var menu = new NativePopupMenu();
 
+        menu.AddItem(L.T("Панель управления", "Control center", "控制中心"), () => ShowControlCenter());
+        menu.AddSeparator();
         var batterySub = menu.AddSubMenu(
             L.T("Ограничение заряда", "Charge limit", "充电限制"),
             L.T("Ограничение диапазона заряда для продления срока службы батареи.",
                 "Limit the charge range to extend battery lifespan.",
                 "限制充电区间，延长电池寿命。"));
-        BatteryProtectionMenu.Build(batterySub);
+        BatteryProtectionMenu.Build(batterySub, _batteryProtection);
+        batterySub.AddItem(L.T("Свой диапазон…", "Custom range…", "自定义范围…"),
+            () => ShowControlCenter(CenterPage.Battery));
 
         var backlightSub = menu.AddSubMenu(
             L.T("Клавиатура", "Keyboard", "键盘"),
@@ -300,7 +309,11 @@ internal sealed class HelperApplicationContext : ApplicationContext
             L.T("Частота экрана при работе от батареи и от сети.",
                 "Display refresh rate on battery and on AC power.",
                 "电池供电与接通电源时的屏幕刷新率。"));
-        RefreshRateMenu.Build(displaySub, () => _ = _refreshRate.ApplyAsync("menu"));
+        RefreshRateMenu.Build(displaySub, () =>
+        {
+            _profiles.ClearOverride();
+            _ = _refreshRate.ApplyAsync("menu");
+        });
 
         DiscreteGpuMenu.Build(menu, _discreteGpu);
 
@@ -316,10 +329,10 @@ internal sealed class HelperApplicationContext : ApplicationContext
                     $"下载并安装 Honor PC Helper {version}。应用程序将重新启动。"));
         }
 
-        PowerUnlockMenu.Build(menu, UpdateTrayIcon);
+        PowerUnlockMenu.Build(menu, OnPerformanceSwitched);
 
         menu.AddItem(
-            L.T("Драйвера", "Drivers", "驱动程序"),
+            L.T("Драйверы", "Drivers", "驱动程序"),
             () => ShowDriverManager(),
             tooltip: L.T(
                 "Проверка и установка драйверов и прошивок с сервера HONOR.",
@@ -340,7 +353,7 @@ internal sealed class HelperApplicationContext : ApplicationContext
         var form = Application.OpenForms.OfType<DriverManagerForm>().FirstOrDefault();
         if (form is null || form.IsDisposed)
         {
-            form = new DriverManagerForm(_driverComponents.Value);
+            form = new DriverManagerForm();
             form.Show();
             form.Activate();
             form.BringToFront();
@@ -414,7 +427,7 @@ internal sealed class HelperApplicationContext : ApplicationContext
             return;
         }
 
-        UpdateTrayIcon();
+        OnPerformanceSwitched();
     }
 
     private void HandlePowerModeChanged(bool enabled)
@@ -484,6 +497,7 @@ internal sealed class HelperApplicationContext : ApplicationContext
         _ = ApplyRefreshRateAfterResumeAsync();
         // Прошивка могла включить карту на время сна.
         _discreteGpu.Request("resume");
+        _ = _profiles.EvaluateAsync(_preferences.Profiles, resume: true);
     }
 
     private void HandleKeyboardBacklightChanged(KeyboardBacklightLevel level)
@@ -549,6 +563,11 @@ internal sealed class HelperApplicationContext : ApplicationContext
         {
             if (_cameraMute.Toggle() is { } off)
                 ShowCameraNotification(off);
+            else
+                ShowNotification(L.T("Камера", "Camera", "摄像头"),
+                    L.T("Команда не выполнена. Проверьте видео перед звонком.",
+                        "Command failed. Check the video before your call.",
+                        "操作失败。请在通话前检查视频。"));
         });
     }
 
@@ -560,15 +579,15 @@ internal sealed class HelperApplicationContext : ApplicationContext
     {
         ShowNotification(
             off
-                ? L.T("Камера выключена", "Camera is off", "摄像头已关闭")
-                : L.T("Камера включена", "Camera is on", "摄像头已开启"),
+                ? L.T("Запрошено отключение встроенной камеры", "Built-in camera off requested", "已请求关闭内置摄像头")
+                : L.T("Запрошено включение встроенной камеры", "Built-in camera on requested", "已请求开启内置摄像头"),
             off
-                ? L.T("Приложения получают чёрный кадр.",
-                    "Apps receive a black frame.",
-                    "应用程序只会收到黑屏画面。")
-                : L.T("Изображение снова доступно приложениям.",
-                    "Video is available to apps again.",
-                    "应用程序可以再次获取画面。"));
+                ? L.T("Драйвер может не поддерживать F8. Убедитесь, что в приложении для звонков чёрный кадр.",
+                    "Some drivers ignore F8. Check for a black frame in your calling app.",
+                    "某些驱动不支持 F8。请在通话应用中确认画面已变黑。")
+                : L.T("Проверьте изображение в приложении для звонков.",
+                    "Check the video in your calling app.",
+                    "请在通话应用中检查画面。"));
     }
 
     // Клавиша F12. Открывает выделение области экрана - то же, что Win+Shift+S.
@@ -678,7 +697,7 @@ internal sealed class HelperApplicationContext : ApplicationContext
         Interlocked.Exchange(ref _lastSensorRefresh, Environment.TickCount64);
         try
         {
-            if (!await PrivilegedHardware.TryReadSensorsTaskAsync() || _disposed || _uiDispatcher.IsDisposed)
+            if (!await PrivilegedHardware.TryReadSensorsSilentlyAsync() || _disposed || _uiDispatcher.IsDisposed)
                 return;
 
             _discreteGpu.OnPerformanceModeRead();
@@ -706,6 +725,11 @@ internal sealed class HelperApplicationContext : ApplicationContext
         if (_disposed)
             return;
 
+        if (eventArgs.Button == MouseButtons.Left)
+        {
+            ShowControlCenter();
+            return;
+        }
         if (eventArgs.Button == MouseButtons.Right)
         {
             Action? action;
@@ -807,12 +831,21 @@ internal sealed class HelperApplicationContext : ApplicationContext
         _notifyIcon.Icon = icon;
     }
 
+    private static bool? OnAcPower() => SystemInformation.PowerStatus.PowerLineStatus switch
+    {
+        PowerLineStatus.Online => true,
+        PowerLineStatus.Offline => false,
+        _ => null
+    };
+
     private async void OnSystemPowerModeChanged(object sender, Microsoft.Win32.PowerModeChangedEventArgs eventArgs)
     {
         // Уход в сон и отключение зарядки человек с приложением не связывает:
         // окно UAC здесь недопустимо, режим снимается только через фоновую задачу.
         if (eventArgs.Mode == Microsoft.Win32.PowerModes.Suspend)
         {
+            Interlocked.Exchange(ref _lastResumeRestore, -ResumeDebounceMilliseconds);
+            _profiles.CancelPending();
             _discreteGpu.Cancel();
             await DisablePerformanceModeAsync(Elevation.Never);
             return;
@@ -828,6 +861,15 @@ internal sealed class HelperApplicationContext : ApplicationContext
 
             // Отключение и подключение зарядки - единственный повод менять
             // частоту: в остальное время выбор человека не трогается.
+            _ = _batteryProtection.RestoreTopUpIfDueAsync();
+            var power = OnAcPower();
+            if (power != _lastPower)
+            {
+                _lastPower = power;
+                if (!_preferences.Profiles.Enabled)
+                    _profiles.ClearOverride();
+                _ = _profiles.EvaluateAsync(_preferences.Profiles);
+            }
             _ = _refreshRate.ApplyAsync("power");
             _discreteGpu.Request("power");
             return;
@@ -838,10 +880,7 @@ internal sealed class HelperApplicationContext : ApplicationContext
             HardwareSettings.PowerUnlock = false;
             HardwareSettings.PerformanceModeActive = false;
             HandlePowerModeChanged(false);
-            Interlocked.Exchange(ref _suppressBacklightEventsUntil, Environment.TickCount64 + ResumeSettleMilliseconds);
-            _ = _backlightSchedule.RestoreAfterResumeAsync();
-            _ = _batteryProtection.RestoreAfterResumeAsync();
-            _ = Task.Run(_micMute.Sync);
+            OnDisplayResume();
         }
     }
 
@@ -856,16 +895,13 @@ internal sealed class HelperApplicationContext : ApplicationContext
 
         try
         {
-            if (!await PrivilegedHardware.TryRunPowerUnlockTaskAsync(false, elevation))
-                return;
+            await PerformanceModeService.SetAsync(false, elevation);
         }
         catch (Exception exception)
         {
             AppLog.Error("Could not leave performance mode", exception);
             return;
         }
-        HardwareSettings.PowerUnlock = false;
-        HardwareSettings.PerformanceModeActive = false;
         HandlePowerModeChanged(false);
     }
 
@@ -875,18 +911,25 @@ internal sealed class HelperApplicationContext : ApplicationContext
         private readonly Action<string?> _onTooltip;
         private readonly Action _onDisplayResume;
         private readonly Action<string> _onDeviceChange;
+        private readonly Action<int> _onHotkey;
 
         internal MessageWindow(Action<string?> onTooltip,
-            Action onDisplayResume, Action<string> onDeviceChange)
+            Action onDisplayResume, Action<string> onDeviceChange, Action<int> onHotkey)
         {
             _onTooltip = onTooltip;
             _onDisplayResume = onDisplayResume;
             _onDeviceChange = onDeviceChange;
+            _onHotkey = onHotkey;
             CreateHandle(new CreateParams());
         }
 
         protected override void WndProc(ref Message message)
         {
+            if (message.Msg == 0x0312 && message.WParam.ToInt64() is 10 or 11) // WM_HOTKEY
+            {
+                _onHotkey(message.WParam.ToInt32());
+                return;
+            }
             if (message.Msg == NativeMethods.WmPowerBroadcast
                 && message.WParam.ToInt32() == NativeMethods.PbtPowerSettingChange
                 && message.LParam != IntPtr.Zero)

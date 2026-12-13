@@ -13,6 +13,7 @@ internal static class DiagnosticsService
     private sealed record PowerSample(double? Watts, long Ticks);
 
     private static PowerSample? _power;
+    private static int _powerErrorReported;
 
     // Подсказка пересобирается при каждом наведении на иконку, поэтому строки
     // складываются в буфер, а локализуются только литералы: интерполяция
@@ -29,15 +30,9 @@ internal static class DiagnosticsService
             : state.PerformanceModeActive
                 ? L.T("производительный", "performance", "高性能")
                 : L.T("умный", "smart", "智能");
-        var backlightLevel = hasHardwareState
-            ? hardwareState.KeyboardBacklightMode switch
-            {
-                0x02 => KeyboardBacklightLevel.Off,
-                0x03 => KeyboardBacklightLevel.Low,
-                0x04 => KeyboardBacklightLevel.High,
-                _ => state.KeyboardBacklight
-            }
-            : state.KeyboardBacklight;
+        // Sensor reads also update these values. A more recent manual command
+        // takes precedence over the cached sample, which may be 30 seconds old.
+        var backlightLevel = state.KeyboardBacklight;
         var backlight = backlightLevel switch
         {
             KeyboardBacklightLevel.Off => L.T("выкл.", "off", "关"),
@@ -45,16 +40,7 @@ internal static class DiagnosticsService
             KeyboardBacklightLevel.High => L.T("сильная", "strong", "强"),
             _ => "?"
         };
-        var protection = hasHardwareState && hardwareState.ChargeStart.HasValue && hardwareState.ChargeEnd.HasValue
-            ? $"{hardwareState.ChargeStart}–{hardwareState.ChargeEnd}%"
-            : state.BatteryProtection switch
-            {
-                BatteryProtectionMode.Home => "40–70%",
-                BatteryProtectionMode.Office => "70–90%",
-                BatteryProtectionMode.Travel => "95–100%",
-                BatteryProtectionMode.Disabled => L.T("выкл.", "off", "关"),
-                _ => "?"
-            };
+        var protection = state.BatteryProtection?.ToString() ?? "?";
         var text = _buffer ??= new System.Text.StringBuilder(MaxTooltipLength + 32);
         text.Clear();
         // Строки разделяются одним \n: подсказка ограничена 127 символами,
@@ -159,7 +145,7 @@ internal static class DiagnosticsService
     // discharging. Read from the standard root\wmi BatteryStatus class, which is
     // available without administrator rights, and cached briefly so repeated
     // tooltip refreshes during a hover don't re-query WMI each time.
-    private static double? ReadBatteryPowerWatts()
+    internal static double? ReadBatteryPowerWatts()
     {
         // Кэшируется и отсутствие значения: иначе на машине без батареи WMI
         // опрашивался бы при каждой перерисовке подсказки.
@@ -179,16 +165,17 @@ internal static class DiagnosticsService
             {
                 using (item)
                 {
-                    var charge = Convert.ToInt64(item["ChargeRate"] ?? 0L);
-                    var discharge = Convert.ToInt64(item["DischargeRate"] ?? 0L);
-                    result = (charge - discharge) / 1000.0;
+                    if (item["ChargeRate"] is { } charging && item["DischargeRate"] is { } discharging)
+                        result = BatteryHealth.PowerWatts(Convert.ToInt64(charging), Convert.ToInt64(discharging));
                 }
                 break;
             }
+            Interlocked.Exchange(ref _powerErrorReported, 0);
         }
         catch (Exception exception)
         {
-            AppLog.Error("Could not read battery power", exception);
+            if (Interlocked.Exchange(ref _powerErrorReported, 1) == 0)
+                AppLog.Error("Could not read battery power", exception);
         }
 
         Volatile.Write(ref _power, new PowerSample(result, Environment.TickCount64));

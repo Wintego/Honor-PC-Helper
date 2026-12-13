@@ -1,6 +1,7 @@
 bin/
 obj/
 dist/
+TestResults/
 
 .dotnet-sdk/
 .verify/

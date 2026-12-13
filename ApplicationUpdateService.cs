@@ -4,20 +4,8 @@ using System.Globalization;
 using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
-using System.Text.Json;
 
 namespace HonorPCHelper;
-
-internal sealed record ApplicationUpdate(
-    Version Version,
-    Uri DownloadUrl,
-    Uri ReleasePageUrl,
-    long Size,
-    string? Sha256);
-
-internal sealed record ApplicationUpdateCheck(
-    Version? LatestVersion,
-    ApplicationUpdate? Update);
 
 internal sealed class ApplicationUpdateService
 {
@@ -25,9 +13,6 @@ internal sealed class ApplicationUpdateService
     internal const string RestartArgument = "--restart-after";
 
     private const string BackupSuffix = ".old";
-
-    private static readonly Uri LatestReleaseApi =
-        new("https://api.github.com/repos/Wintego/honor-pc-helper/releases/latest");
 
     private static readonly HttpClient Http = CreateHttpClient();
 
@@ -39,56 +24,15 @@ internal sealed class ApplicationUpdateService
         Assembly.GetExecutingAssembly().GetName().Version ?? new Version(0, 0);
 
     /// <summary>
-    /// Проверяет последний релиз. Null - GitHub ответил не 2xx (502 прокси,
-    /// 403 лимита запросов): проверка ничего не сказала о наличии обновления.
+    /// Проверяет последний стабильный релиз. GitHub возвращает 404, если
+    /// доступны только предварительные сборки. При сбое проверки возвращается null.
     /// </summary>
     internal async Task<ApplicationUpdateCheck?> CheckAsync(CancellationToken cancellationToken = default)
     {
         using var checkCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         checkCancellation.CancelAfter(TimeSpan.FromSeconds(30));
-        using var response = await Http.GetAsync(LatestReleaseApi, checkCancellation.Token);
-        if (!response.IsSuccessStatusCode)
-        {
-            AppLog.Info($"Application update check got no answer: {(int)response.StatusCode} ({response.ReasonPhrase})");
-            return null;
-        }
-        await using var stream = await response.Content.ReadAsStreamAsync(checkCancellation.Token);
-        using var document = await JsonDocument.ParseAsync(stream, cancellationToken: checkCancellation.Token);
-        var root = document.RootElement;
-
-        var tag = root.TryGetProperty("tag_name", out var tagElement) ? tagElement.GetString() : null;
-        if (!TryParseVersion(tag, out var latestVersion))
-            return new ApplicationUpdateCheck(null, null);
-        if (latestVersion <= CurrentVersion)
-            return new ApplicationUpdateCheck(latestVersion, null);
-
-        if (!root.TryGetProperty("assets", out var assets))
-            return new ApplicationUpdateCheck(latestVersion, null);
-        foreach (var asset in assets.EnumerateArray())
-        {
-            if (!asset.TryGetProperty("name", out var name)
-                || !string.Equals(name.GetString(), "HonorPCHelper.exe", StringComparison.OrdinalIgnoreCase)
-                || !asset.TryGetProperty("browser_download_url", out var downloadText)
-                || !Uri.TryCreate(downloadText.GetString(), UriKind.Absolute, out var downloadUrl))
-                continue;
-
-            var pageText = root.TryGetProperty("html_url", out var page) ? page.GetString() : null;
-            var releasePage = Uri.TryCreate(pageText, UriKind.Absolute, out var pageUrl)
-                ? pageUrl
-                : new Uri("https://github.com/Wintego/honor-pc-helper/releases/latest");
-            var size = asset.TryGetProperty("size", out var sizeElement) && sizeElement.TryGetInt64(out var value)
-                ? value
-                : 0;
-            var digest = asset.TryGetProperty("digest", out var digestElement)
-                ? digestElement.GetString()
-                : null;
-            var sha256 = digest?.StartsWith("sha256:", StringComparison.OrdinalIgnoreCase) == true
-                ? digest[7..]
-                : null;
-            return new ApplicationUpdateCheck(latestVersion,
-                new ApplicationUpdate(latestVersion, downloadUrl, releasePage, size, sha256));
-        }
-        return new ApplicationUpdateCheck(latestVersion, null);
+        using var response = await Http.GetAsync(ReleaseChannel.Latest, checkCancellation.Token);
+        return await ReleaseChannel.ReadAsync(response, CurrentVersion, checkCancellation.Token);
     }
 
     internal async Task DownloadAndRestartAsync(
@@ -115,6 +59,9 @@ internal sealed class ApplicationUpdateService
             {
                 await destination.WriteAsync(buffer.AsMemory(0, read), cancellationToken);
                 written += read;
+                if (written > update.Size)
+                    throw new InvalidDataException(L.T("Файл превышает размер релиза.",
+                        "Download exceeds the release size.", "下载超出发布文件大小。"));
                 if (total > 0)
                     progress?.Report((int)Math.Clamp(written * 100 / total, 0, 100));
             }
@@ -122,34 +69,30 @@ internal sealed class ApplicationUpdateService
 
         await ValidateDownloadedApplicationAsync(downloadedPath, update, cancellationToken);
         PreloadReferencedAssemblies();
-        await ApplyUpdateAsync(downloadedPath, cancellationToken);
-        StartUpdatedApplication();
+        cancellationToken.ThrowIfCancellationRequested();
+        await ApplyUpdateAsync(downloadedPath, update.Sha256);
         Application.Exit();
     }
 
-    private static async Task ValidateDownloadedApplicationAsync(
+    internal static async Task ValidateDownloadedApplicationAsync(
         string path,
         ApplicationUpdate update,
         CancellationToken cancellationToken)
     {
-        if (update.Size > 0 && new FileInfo(path).Length != update.Size)
+        if (new FileInfo(path).Length != update.Size)
             throw new InvalidDataException(L.T(
                 "Размер загруженного обновления не совпадает с размером файла релиза.",
                 "The downloaded update size does not match the release asset.",
                 "下载的更新大小与发布文件不匹配。"));
 
-        using (var stream = File.OpenRead(path))
+        await using (var stream = File.OpenRead(path))
         {
             if (stream.Length < 1024 * 1024 || stream.ReadByte() != 'M' || stream.ReadByte() != 'Z')
                 throw new InvalidDataException(L.T(
                     "Загруженный файл обновления повреждён.",
                     "The downloaded update file is invalid.",
                     "下载的更新文件无效。"));
-        }
-
-        if (!string.IsNullOrWhiteSpace(update.Sha256))
-        {
-            await using var stream = File.OpenRead(path);
+            stream.Position = 0;
             var actualHash = Convert.ToHexString(await SHA256.HashDataAsync(stream, cancellationToken));
             if (!actualHash.Equals(update.Sha256, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidDataException(L.T(
@@ -206,13 +149,46 @@ internal sealed class ApplicationUpdateService
     /// Права администратора запрашиваются только там, где каталог приложения
     /// закрыт на запись, - например, если portable-файл лежит в Program Files.
     /// </summary>
-    private async Task ApplyUpdateAsync(string downloadedPath, CancellationToken cancellationToken)
+    private async Task ApplyUpdateAsync(string downloadedPath, string sha256)
     {
         var targetPath = ResolveTargetPath();
         var backupPath = ChooseBackupPath(targetPath);
+        var staged = $"{targetPath}.{Guid.NewGuid():N}.new";
+        try
+        {
+            var elevated = false;
+            try
+            {
+                await using var input = File.OpenRead(downloadedPath);
+                await using var output = new FileStream(staged, FileMode.CreateNew, FileAccess.ReadWrite,
+                    FileShare.None, 81920, true);
+                await input.CopyToAsync(output);
+                output.Position = 0;
+                var hash = Convert.ToHexString(await SHA256.HashDataAsync(output));
+                if (!hash.Equals(sha256, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidDataException("Staged application checksum mismatch");
+            }
+            catch (UnauthorizedAccessException)
+            {
+                elevated = true;
+            }
 
-        if (!TryReplaceInPlace(downloadedPath, targetPath, backupPath))
-            await ReplaceElevatedAsync(downloadedPath, targetPath, backupPath, cancellationToken);
+            if (elevated)
+            {
+                await ReplaceElevatedAsync(downloadedPath, targetPath, backupPath, staged, sha256);
+                try { StartUpdatedApplication(); }
+                catch
+                {
+                    await RunElevatedAsync(RestoreScript(targetPath, backupPath));
+                    throw;
+                }
+            }
+            else
+            {
+                UpdateFiles.ReplaceAndStart(staged, targetPath, backupPath, StartUpdatedApplication);
+            }
+        }
+        finally { TryDeleteFile(staged); }
 
         HideBackup(backupPath);
         TryDeleteDirectory(Path.GetDirectoryName(downloadedPath));
@@ -247,45 +223,31 @@ internal sealed class ApplicationUpdateService
         return targetPath;
     }
 
-    /// <summary>
-    /// Возвращает false, если каталог приложения защищён и замена возможна
-    /// только с повышением прав. При сбое копирования прежняя сборка
-    /// возвращается на место, иначе приложение исчезло бы из своего каталога.
-    /// </summary>
-    private static bool TryReplaceInPlace(string downloadedPath, string targetPath, string backupPath)
-    {
-        try
-        {
-            File.Move(targetPath, backupPath);
-        }
-        catch (Exception exception) when (exception is UnauthorizedAccessException or IOException)
-        {
-            AppLog.Info($"In-place application update is unavailable: {exception.Message}");
-            return false;
-        }
+    private static string PsLiteral(string value) => "'" + value.Replace("'", "''") + "'";
 
-        try
-        {
-            File.Move(downloadedPath, targetPath);
-            return true;
-        }
-        catch
-        {
-            TryRestore(backupPath, targetPath);
-            throw;
-        }
+    private static string RestoreScript(string target, string backup)
+        => $"Move-Item -LiteralPath {PsLiteral(backup)} -Destination {PsLiteral(target)} -Force";
+
+    private static Task ReplaceElevatedAsync(
+        string downloadedPath, string target, string backup, string staged, string sha256)
+    {
+        // Copy and check the new file before moving the running exe. A failed
+        // final rename must restore the old name in the same elevated process.
+        var next = PsLiteral(staged);
+        var script = $"Copy-Item -LiteralPath {PsLiteral(downloadedPath)} -Destination {next};"
+            + "try {"
+            + $"if ((Get-FileHash -LiteralPath {next} -Algorithm SHA256).Hash -ne {PsLiteral(sha256)}) "
+            + "{ throw 'Update checksum mismatch' };"
+            + $"Move-Item -LiteralPath {PsLiteral(target)} -Destination {PsLiteral(backup)};"
+            + $"try {{ Move-Item -LiteralPath {next} -Destination {PsLiteral(target)} }} "
+            + $"catch {{ {RestoreScript(target, backup)}; throw }} "
+            + $"}} finally {{ Remove-Item -LiteralPath {next} -Force -ErrorAction SilentlyContinue }}";
+        return RunElevatedAsync(script);
     }
 
-    private static async Task ReplaceElevatedAsync(
-        string downloadedPath,
-        string targetPath,
-        string backupPath,
-        CancellationToken cancellationToken)
+    private static async Task RunElevatedAsync(string command)
     {
-        static string PsLiteral(string value) => "'" + value.Replace("'", "''") + "'";
-        var script = "$ErrorActionPreference='Stop';"
-            + $"Move-Item -LiteralPath {PsLiteral(targetPath)} -Destination {PsLiteral(backupPath)} -Force;"
-            + $"Copy-Item -LiteralPath {PsLiteral(downloadedPath)} -Destination {PsLiteral(targetPath)} -Force";
+        var script = "$ErrorActionPreference='Stop';" + command;
         var encoded = Convert.ToBase64String(Encoding.Unicode.GetBytes(script));
         var startInfo = new ProcessStartInfo("powershell.exe")
         {
@@ -303,7 +265,7 @@ internal sealed class ApplicationUpdateService
         catch (Win32Exception exception) when (exception.NativeErrorCode == 1223)
         {
             // Пользователь закрыл запрос UAC - это отказ, а не ошибка.
-            throw new OperationCanceledException(cancellationToken);
+            throw new OperationCanceledException();
         }
 
         using var process = started
@@ -311,7 +273,7 @@ internal sealed class ApplicationUpdateService
                 "Не удалось запустить обновление приложения.",
                 "Could not start the application updater.",
                 "无法启动应用程序更新程序。"));
-        await process.WaitForExitAsync(cancellationToken);
+        await process.WaitForExitAsync();
         if (process.ExitCode != 0)
             throw new IOException(L.T(
                 "Не удалось заменить файл приложения.",
@@ -370,19 +332,6 @@ internal sealed class ApplicationUpdateService
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
-        }
-    }
-
-    private static void TryRestore(string backupPath, string targetPath)
-    {
-        try
-        {
-            if (File.Exists(backupPath) && !File.Exists(targetPath))
-                File.Move(backupPath, targetPath);
-        }
-        catch (Exception exception)
-        {
-            AppLog.Error("Rolling back the application update failed", exception);
         }
     }
 

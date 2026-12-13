@@ -30,38 +30,47 @@ internal sealed class ApplicationUpdateWatcher : IDisposable
     /// проверка там свежее фоновой, поэтому её результат тоже гасит или
     /// зажигает точку на значке.
     /// </summary>
-    internal static void Publish(ApplicationUpdate? update)
+    internal static void Publish(ApplicationUpdateCheck? check)
     {
+        // Keep the last verified result until GitHub supplies a version to compare.
+        if (check?.LatestVersion is null)
+            return;
+        var update = check.Update;
         lock (Gate)
         {
-            if (_available?.Version == update?.Version)
+            if (_available == update)
                 return;
             _available = update;
         }
         Changed?.Invoke();
     }
 
-    private readonly ApplicationUpdateService _service = new();
     private readonly CancellationTokenSource _cancellation = new();
 
     internal void Start() => _ = RunAsync(_cancellation.Token);
 
-    private async Task RunAsync(CancellationToken cancellationToken)
+    private Task RunAsync(CancellationToken token) =>
+        WatchAsync(new ApplicationUpdateService().CheckAsync, FirstDelay, Interval, token);
+
+    internal static async Task WatchAsync(
+        Func<CancellationToken, Task<ApplicationUpdateCheck?>> checkForUpdates,
+        TimeSpan delay, TimeSpan interval, CancellationToken cancellationToken)
     {
-        var delay = FirstDelay;
         while (!cancellationToken.IsCancellationRequested)
         {
             try
             {
                 await Task.Delay(delay, cancellationToken);
-                // Null - GitHub не ответил по существу: прежнее состояние точки остаётся.
-                var check = await _service.CheckAsync(cancellationToken);
-                if (check is not null)
-                    Publish(check.Update);
+                Publish(await checkForUpdates(cancellationToken));
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                return;
             }
             catch (OperationCanceledException)
             {
-                return;
+                // У запроса свой таймаут. Фоновая служба продолжает работу.
+                AppLog.Info("Application update check timed out");
             }
             catch (Exception exception)
             {
@@ -69,7 +78,7 @@ internal sealed class ApplicationUpdateWatcher : IDisposable
                 // проверке это пройдёт само, поэтому только запись в журнал.
                 AppLog.Error("Background application update check failed", exception);
             }
-            delay = Interval;
+            delay = interval;
         }
     }
 

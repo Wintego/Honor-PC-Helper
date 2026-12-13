@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="18.12.1" />
+    <PackageReference Include="xunit" Version="2.9.3" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="3.1.5" PrivateAssets="all" />
+    <Using Include="Xunit" />
+    <Compile Include="../../BatteryProtectionService.cs;../../BatteryProtectionController.cs;../../BacklightScheduleService.cs;../../HardwareSensors.cs;../../RefreshRateService.cs;../../ApplicationUpdateWatcher.cs;../../ReleaseChannel.cs;../../Localizer.cs;../../ControlPreferences.cs;../../Telemetry.cs;../../ProfileService.cs;../../PerformanceModeService.cs;../../PowerUnlockController.cs" />
+  </ItemGroup>
+</Project>

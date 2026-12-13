@@ -21,13 +21,13 @@ internal static class RefreshRatePolicy
     /// функция выключена, частота для этого источника не задана или на экране
     /// полноэкранное приложение.
     /// </summary>
-    internal static uint? Target()
+    internal static uint? Target(uint profileRate = 0)
     {
-        if (!HardwareSettings.RefreshRateSwitch)
+        if (!HardwareSettings.RefreshRateSwitch && profileRate == 0)
             return null;
 
         var onBattery = SystemInformation.PowerStatus.PowerLineStatus == PowerLineStatus.Offline;
-        var target = onBattery
+        var target = profileRate != 0 ? profileRate : onBattery
             ? HardwareSettings.BatteryRefreshRate
             : HardwareSettings.AcRefreshRate;
         if (target == 0)

@@ -29,31 +29,17 @@ internal static class PowerUnlockMenu
                 "勾选：高性能模式。取消勾选：智能模式。也可用 Fn+P 切换。"));
     }
 
-    private static Task ApplyModeAsync(Action modeChanged)
+    internal static async Task ApplyModeAsync(Action modeChanged)
     {
-        // Меню могло пролежать открытым, пока PC Manager включал HUNTER.
-        if (HardwareSettings.HunterModeActive)
-            return Task.CompletedTask;
-
-        var target = !HardwareSettings.PerformanceModeActive;
-        if (target && !PerformanceModePolicy.CanEnable(out var reason))
+        try
         {
-            MessageBox.Show(reason, "Honor PC Helper", MessageBoxButtons.OK, MessageBoxIcon.Information);
-            return Task.CompletedTask;
+            await PerformanceModeService.SetAsync(!HardwareSettings.PerformanceModeActive, Elevation.Interactive);
+            modeChanged();
         }
-
-        return HardwareCommand.ApplyAsync(
-            () => PrivilegedHardware.TryRunPowerUnlockTaskAsync(target),
-            "--set-power-unlock",
-            target.ToString(),
-            L.T("Не удалось изменить режим производительности.",
-                "Could not change performance mode.",
-                "无法切换性能模式。"),
-            () =>
-            {
-                HardwareSettings.PowerUnlock = target;
-                HardwareSettings.PerformanceModeActive = target;
-                modeChanged();
-            });
+        catch (System.ComponentModel.Win32Exception ex) when (ex.NativeErrorCode == 1223) { }
+        catch (Exception ex)
+        {
+            MessageBox.Show(ex.Message, "Honor PC Helper", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
     }
 }

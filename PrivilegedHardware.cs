@@ -162,8 +162,8 @@ internal static class PrivilegedHardware
     internal static Task<bool> TryRunBacklightTimeoutTaskAsync(ushort seconds)
         => Task.Run(() => TryRunTask(Elevation.Interactive, "--apply-keyboard-backlight-timeout", seconds.ToString()));
 
-    internal static Task<bool> TryRunBatteryTaskAsync(BatteryProtectionMode mode)
-        => Task.Run(() => TryRunTask(Elevation.Interactive, "--apply-battery-mode", mode.ToString()));
+    internal static Task<bool> TryRunBatteryTaskAsync(ChargeRange range, Elevation elevation)
+        => Task.Run(() => TryRunTask(elevation, "--apply-battery-mode", range.Encode()));
 
     internal static Task<bool> TryRunPowerUnlockTaskAsync(bool enabled, Elevation elevation = Elevation.Interactive)
         => Task.Run(() => TryRunTask(elevation, "--apply-power-unlock", enabled.ToString()));
@@ -203,15 +203,7 @@ internal static class PrivilegedHardware
     }
 
     internal static Task<bool> TryReadSensorsTaskAsync()
-        => Task.Run(() => TryReadSensorsTask(Elevation.UnlessDeclined));
-
-    /// <summary>
-    /// Восстановление настроек после пробуждения человек не инициировал,
-    /// поэтому окно UAC там недопустимо: без установленной фоновой задачи
-    /// команда просто не выполняется.
-    /// </summary>
-    internal static Task<bool> TryRunBatteryTaskSilentlyAsync(BatteryProtectionMode mode)
-        => Task.Run(() => TryRunTask(Elevation.Never, "--apply-battery-mode", mode.ToString()));
+        => Task.Run(() => TryReadSensorsTask(Elevation.Interactive));
 
     /// <summary>
     /// Уровень и таймаут подсветки одной командой: после пробуждения их
@@ -311,9 +303,8 @@ internal static class PrivilegedHardware
             case BacklightStateArgument when TryParseBacklightState(value, out var stateLevel, out var stateSeconds):
                 new KeyboardBacklightController().SetState(stateLevel, stateSeconds);
                 return true;
-            case "--apply-battery-mode" when Enum.TryParse<BatteryProtectionMode>(value, true, out var mode):
-                new BatteryProtectionController().SetMode(mode);
-                return true;
+            case "--apply-battery-mode":
+                return BatteryProtectionController.TryApply(value);
             case "--apply-power-unlock" when bool.TryParse(value, out var enabled):
                 new PowerUnlockController().SetEnabled(enabled);
                 return true;

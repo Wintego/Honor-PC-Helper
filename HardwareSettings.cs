@@ -54,7 +54,7 @@ internal static class HardwareSettings
         bool PerformanceModeActive,
         bool HunterModeActive,
         KeyboardBacklightLevel? KeyboardBacklight,
-        BatteryProtectionMode? BatteryProtection);
+        ChargeRange? BatteryProtection);
 
     /// <summary>Читает всё, что нужно подсказке трея, за один заход.</summary>
     internal static TooltipState ReadTooltipState()
@@ -67,8 +67,20 @@ internal static class HardwareSettings
                 key.GetValue(PerformanceModeValue) as int? is { } performance && performance != 0,
                 key.GetValue(HunterModeValue) as int? is { } hunter && hunter != 0,
                 ParseEnum<KeyboardBacklightLevel>(key.GetValue(KeyboardBacklightValue) as string),
-                ParseEnum<BatteryProtectionMode>(key.GetValue(BatteryProtectionValue) as string));
+                ChargeRange.Parse(key.GetValue(BatteryProtectionValue) as string));
         }
+    }
+
+    internal static string? PreferencesJson
+    {
+        get => ReadString("ControlCenter");
+        set => WriteString("ControlCenter", value);
+    }
+
+    internal static string? SnippingApp
+    {
+        get => ReadString("SnippingApp");
+        set => WriteString("SnippingApp", value);
     }
 
     internal static string? SensorSnapshot
@@ -123,20 +135,20 @@ internal static class HardwareSettings
     /// Режим, который сейчас в EC. Значение перечитывается при каждом опросе
     /// датчиков, поэтому прошивка, забывшая пороги, его перепишет.
     /// </summary>
-    internal static BatteryProtectionMode? BatteryProtection
+    internal static ChargeRange? BatteryProtection
     {
-        get => ReadEnum<BatteryProtectionMode>(BatteryProtectionValue);
-        set => WriteEnum(BatteryProtectionValue, value);
+        get => ChargeRange.Parse(ReadString(BatteryProtectionValue));
+        set => WriteString(BatteryProtectionValue, value?.Encode());
     }
 
     /// <summary>
     /// Режим, выбранный человеком в меню. Опрос датчиков его не трогает -
     /// именно к нему возвращаются пороги после пробуждения.
     /// </summary>
-    internal static BatteryProtectionMode? PreferredBatteryProtection
+    internal static ChargeRange? PreferredBatteryProtection
     {
-        get => ReadEnum<BatteryProtectionMode>(PreferredBatteryProtectionValue);
-        set => WriteEnum(PreferredBatteryProtectionValue, value);
+        get => ChargeRange.Parse(ReadString(PreferredBatteryProtectionValue));
+        set => WriteString(PreferredBatteryProtectionValue, value?.Encode());
     }
 
     /// <summary>
@@ -154,6 +166,12 @@ internal static class HardwareSettings
             if (key.GetValue(BatteryProtectionValue) is string current)
                 key.SetValue(PreferredBatteryProtectionValue, current, RegistryValueKind.String);
         }
+    }
+
+    internal static string? TopUp
+    {
+        get => ReadString("ChargeOnce");
+        set => WriteString("ChargeOnce", value);
     }
 
     internal static bool? PowerUnlock
@@ -321,5 +339,5 @@ internal static class HardwareSettings
         => WriteString(name, value?.ToString());
 
     private static T? ParseEnum<T>(string? value) where T : struct, Enum
-        => Enum.TryParse<T>(value, out var parsed) ? parsed : null;
+        => Enum.TryParse<T>(value, out var parsed) && Enum.IsDefined(parsed) ? parsed : null;
 }

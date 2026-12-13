@@ -5,12 +5,37 @@ internal sealed class BacklightScheduleService : IDisposable
     private readonly SemaphoreSlim _applyLock = new(1, 1);
     private readonly System.Threading.Timer _timer;
     private DateTime? _manualOverrideUntil;
-    private bool _disposed;
+    private volatile bool _disposed;
+    private int _revision;
+    private readonly int _restoreDelayMilliseconds;
 
-    internal BacklightScheduleService()
+    internal BacklightScheduleService(int restoreDelayMilliseconds = 2000)
     {
+        _restoreDelayMilliseconds = restoreDelayMilliseconds;
         _timer = new System.Threading.Timer(OnTimer, null, Timeout.Infinite, Timeout.Infinite);
     }
+
+    internal async Task ChangeAsync(Func<Task> change)
+    {
+        Interlocked.Increment(ref _revision);
+        await _applyLock.WaitAsync();
+        try
+        {
+            if (!_disposed)
+                await change();
+        }
+        finally { _applyLock.Release(); }
+    }
+
+    internal Task SetLevelAsync(KeyboardBacklightLevel level, Elevation elevation)
+        => ChangeAsync(async () =>
+        {
+            if (!await PrivilegedHardware.TryRunBacklightTaskAsync(level, elevation))
+                throw new InvalidOperationException(L.T("Не удалось применить подсветку.",
+                    "Could not apply keyboard backlight.", "无法设置键盘背光。"));
+            HardwareSettings.KeyboardBacklight = level;
+            SetManualOverride();
+        });
 
     internal void Start() => _ = ApplyIfNeededAsync();
 
@@ -20,40 +45,44 @@ internal sealed class BacklightScheduleService : IDisposable
             return;
 
         // Resume events from the firmware must not count as a manual override.
-        _manualOverrideUntil = null;
+        var revision = Interlocked.Increment(ref _revision);
+        bool Obsolete() => _disposed || revision != Volatile.Read(ref _revision);
         var level = DesiredLevel(DateTime.Now);
 
         // The firmware may reset the backlight a few times while the machine
         // finishes waking, so re-apply the target level several times.
         // Level and timeout travel as one privileged command: every separate
         // command would start one more privileged instance of the app.
-        var restored = false;
         for (var attempt = 0; attempt < 3 && !_disposed; attempt++)
         {
-            await Task.Delay(2000);
-            if (_disposed)
+            await Task.Delay(_restoreDelayMilliseconds);
+            if (Obsolete())
                 return;
 
+            await _applyLock.WaitAsync();
             try
             {
-                restored |= await PrivilegedHardware.TryRunBacklightStateTaskSilentlyAsync(
-                    level, HardwareSettings.KeyboardBacklightTimeout);
+                if (Obsolete())
+                    return;
+                if (HardwareSettings.BacklightScheduleEnabled)
+                    level = DesiredLevel(DateTime.Now);
+                if (await PrivilegedHardware.TryRunBacklightStateTaskSilentlyAsync(
+                    level, HardwareSettings.KeyboardBacklightTimeout) && !Obsolete())
+                    HardwareSettings.KeyboardBacklight = level;
             }
             catch (Exception exception)
             {
                 AppLog.Error("Backlight restore after resume failed", exception);
             }
+            finally { _applyLock.Release(); }
         }
-
-        if (restored)
-            HardwareSettings.KeyboardBacklight = level;
-        _manualOverrideUntil = null;
-        await ApplyIfNeededAsync(force: true);
+        if (!Obsolete())
+            ScheduleNextCheck(DateTime.Now);
     }
 
-    private static KeyboardBacklightLevel DesiredLevel(DateTime now)
+    private KeyboardBacklightLevel DesiredLevel(DateTime now)
     {
-        if (HardwareSettings.BacklightScheduleEnabled)
+        if (HardwareSettings.BacklightScheduleEnabled && !(_manualOverrideUntil > now))
             return ShouldBeOn(now)
                 ? HardwareSettings.BacklightScheduleLevel
                 : KeyboardBacklightLevel.Off;
@@ -64,12 +93,14 @@ internal sealed class BacklightScheduleService : IDisposable
     /// <summary>Настройки расписания изменены из меню - запрос UAC здесь уместен.</summary>
     internal async Task SettingsChangedAsync()
     {
+        Interlocked.Increment(ref _revision);
         _manualOverrideUntil = null;
         await ApplyIfNeededAsync(force: true, Elevation.Interactive);
     }
 
     internal void SetManualOverride()
     {
+        Interlocked.Increment(ref _revision);
         if (!HardwareSettings.BacklightScheduleEnabled)
             return;
 
@@ -84,11 +115,14 @@ internal sealed class BacklightScheduleService : IDisposable
     /// </summary>
     internal async Task ApplyIfNeededAsync(bool force = false, Elevation elevation = Elevation.Never)
     {
-        if (_disposed || !await _applyLock.WaitAsync(0))
+        if (_disposed)
             return;
 
+        await _applyLock.WaitAsync();
         try
         {
+            if (_disposed)
+                return;
             if (!HardwareSettings.BacklightScheduleEnabled)
             {
                 _timer.Change(Timeout.Infinite, Timeout.Infinite);

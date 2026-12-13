@@ -11,12 +11,22 @@ internal sealed class RefreshRateService
 {
     // Драйвер применяет режим не мгновенно, а оболочка присылает StatusChange
     // очередью: отключение зарядки даёт два-три события подряд.
-    private const int DebounceMilliseconds = 1_500;
+    private readonly int _debounceMilliseconds;
     private const int RetryDelayMilliseconds = 500;
     private const int Attempts = 2;
 
-    private int _inProgress;
-    private long _lastApply = -DebounceMilliseconds;
+    private readonly SemaphoreSlim _apply = new(1, 1);
+    private int _revision;
+    private long _lastApply;
+    internal uint ProfileRate { get; set; }
+
+    internal RefreshRateService(int debounceMilliseconds = 1_500)
+    {
+        _debounceMilliseconds = debounceMilliseconds;
+        _lastApply = -debounceMilliseconds;
+    }
+
+    internal void Cancel() => Interlocked.Increment(ref _revision);
 
     /// <summary>
     /// Один проход: сравнить текущий режим с желаемым и переключить, если они
@@ -25,20 +35,25 @@ internal sealed class RefreshRateService
     /// </summary>
     internal async Task ApplyAsync(string trigger)
     {
-        if (!HardwareSettings.RefreshRateSwitch)
+        var revision = Interlocked.Increment(ref _revision);
+        if (!HardwareSettings.RefreshRateSwitch && ProfileRate == 0)
             return;
 
-        if (Interlocked.Exchange(ref _inProgress, 1) != 0)
-            return;
-
+        // Сразу обрабатываем первое событие, а после пачки сверяем последнее.
+        // События, пришедшие во время TrySet, тоже участвуют в этой сверке.
+        await _apply.WaitAsync();
         try
         {
-            var now = Environment.TickCount64;
-            if (now - Interlocked.Read(ref _lastApply) < DebounceMilliseconds)
+            if (revision != Volatile.Read(ref _revision))
                 return;
-            Interlocked.Exchange(ref _lastApply, now);
+            var remaining = _debounceMilliseconds - (Environment.TickCount64 - _lastApply);
+            if (remaining > 0)
+                await Task.Delay((int)remaining);
+            if (revision != Volatile.Read(ref _revision) || !HardwareSettings.RefreshRateSwitch && ProfileRate == 0)
+                return;
+            _lastApply = Environment.TickCount64;
 
-            if (RefreshRatePolicy.Target() is not { } target)
+            if (RefreshRatePolicy.Target(ProfileRate) is not { } target)
                 return;
 
             if (RefreshRateController.Query() is not { } mode)
@@ -60,6 +75,8 @@ internal sealed class RefreshRateService
 
             for (var attempt = 1; attempt <= Attempts; attempt++)
             {
+                if (revision != Volatile.Read(ref _revision) || RefreshRatePolicy.Target(ProfileRate) != target)
+                    return;
                 if (await Task.Run(() => RefreshRateController.TrySet(mode, hertz)))
                 {
                     AppLog.Info($"Refresh rate {mode.Hertz} -> {hertz} Hz at {mode.Width}x{mode.Height} ({trigger})");
@@ -67,7 +84,8 @@ internal sealed class RefreshRateService
                 }
 
                 AppLog.Info($"Refresh rate switch to {hertz} Hz failed, attempt {attempt} ({trigger})");
-                await Task.Delay(RetryDelayMilliseconds);
+                if (attempt != Attempts)
+                    await Task.Delay(RetryDelayMilliseconds);
             }
         }
         catch (Exception exception)
@@ -76,7 +94,7 @@ internal sealed class RefreshRateService
         }
         finally
         {
-            Interlocked.Exchange(ref _inProgress, 0);
+            _apply.Release();
         }
     }
 }

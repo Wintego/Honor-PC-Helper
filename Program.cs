@@ -65,6 +65,7 @@ internal static class Program
             "--uninstall-privileged-tasks" => Interactive(UninstallPrivilegedTasks, value),
             "--run-pending-hardware-command" => PrivilegedHardware.RunPendingCommand(),
             "--restart-after" => RunTrayAfter(value),
+            "--panel" => RunTray(showPanel: true),
 
             _ => RunTray()
         };
@@ -92,15 +93,29 @@ internal static class Program
         return RunTray();
     }
 
-    private static int RunTray()
+    private static int RunTray(bool showPanel = false)
     {
+        using var openPanel = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\HonorPCHelper.OpenPanel");
         using var mutex = new Mutex(false, "HonorPCHelper.SingleInstance", out var createdNew);
         if (!createdNew)
+        {
+            if (showPanel)
+                openPanel.Set();
             return 0;
+        }
 
-        Task.Run(ApplicationUpdateService.RemoveUpdateLeftovers);
         ApplicationConfiguration.Initialize();
-        Application.Run(new HelperApplicationContext());
+        using var context = new HelperApplicationContext();
+        var registration = ThreadPool.RegisterWaitForSingleObject(openPanel, (_, _) => context.RequestPanel(),
+            null, Timeout.Infinite, executeOnlyOnce: false);
+        try
+        {
+            if (showPanel)
+                context.RequestPanel();
+            _ = Task.Run(ApplicationUpdateService.RemoveUpdateLeftovers);
+            Application.Run(context);
+        }
+        finally { registration.Unregister(null); }
         return 0;
     }
 
@@ -161,13 +176,7 @@ internal static class Program
     };
 
     private static bool SetBatteryMode(string? value)
-    {
-        if (!Enum.TryParse<BatteryProtectionMode>(value, true, out var mode))
-            return false;
-
-        new BatteryProtectionController().SetMode(mode);
-        return true;
-    }
+        => BatteryProtectionController.TryApply(value);
 
     private static bool SetPowerUnlock(string? value)
     {
