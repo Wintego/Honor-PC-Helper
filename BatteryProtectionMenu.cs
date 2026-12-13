@@ -2,59 +2,43 @@ namespace HonorPCHelper;
 
 internal static class BatteryProtectionMenu
 {
+    internal static string Name(BatteryProtectionMode mode) => mode switch
+    {
+        BatteryProtectionMode.Home => L.T("Дом", "Home", "居家"),
+        BatteryProtectionMode.Office => L.T("Офис", "Office", "办公"),
+        BatteryProtectionMode.Travel => L.T("Путешествия", "Travel", "出行"),
+        _ => L.T("Без ограничения", "No limit", "不限制")
+    };
+
+    internal static string TopUpText(BatteryProtectionService service)
+        => service.Pending is { } plan
+            ? L.T($"Вернуть {plan.Previous}", $"Restore {plan.Previous}", $"恢复 {plan.Previous}")
+            : L.T("Зарядить до 100% один раз", "Charge to 100% once", "单次充至 100%");
+
     internal static void Build(NativePopupMenu menu, BatteryProtectionService service)
     {
-        var currentMode = HardwareSettings.BatteryProtection;
-        Task ApplyModeAsync(BatteryProtectionMode mode) => service.ChangeAsync(() => SetModeAsync(mode));
-
-        menu.AddItem(
-            L.T("Отключено", "Disabled", "关闭"),
-            async () => await ApplyModeAsync(BatteryProtectionMode.Disabled),
-            @checked: currentMode == BatteryProtectionMode.Disabled,
-            tooltip: L.T(
-                "Разрешить обычную зарядку до 100 %.",
-                "Allow normal charging to 100%.",
-                "允许正常充电至 100%。"));
+        var current = HardwareSettings.BatteryProtection;
+        foreach (var preset in Enum.GetValues<BatteryProtectionMode>())
+        {
+            var range = ChargeRange.For(preset);
+            menu.AddItem($"{Name(preset)}  {range}", () => Run(() => service.SetAsync(range)),
+                @checked: current == range && service.Pending is null);
+        }
         menu.AddSeparator();
-        menu.AddItem(
-            L.T("Дом (до 70%)", "Home (up to 70%)", "居家 (上限 70%)"),
-            async () => await ApplyModeAsync(BatteryProtectionMode.Home),
-            @checked: currentMode == BatteryProtectionMode.Home,
-            tooltip: L.T(
-                "Зарядка останавливается на 70 %.",
-                "Charging stops at 70%.",
-                "充至 70% 停止充电。"));
-        menu.AddItem(
-            L.T("Офис (до 90%)", "Office (up to 90%)", "办公 (上限 90%)"),
-            async () => await ApplyModeAsync(BatteryProtectionMode.Office),
-            @checked: currentMode == BatteryProtectionMode.Office,
-            tooltip: L.T(
-                "Зарядка останавливается на 90 %.",
-                "Charging stops at 90%.",
-                "充至 90% 停止充电。"));
-        menu.AddItem(
-            L.T("Путешествия (до 100%)", "Travel (up to 100%)", "出行 (上限 100%)"),
-            async () => await ApplyModeAsync(BatteryProtectionMode.Travel),
-            @checked: currentMode == BatteryProtectionMode.Travel,
-            tooltip: L.T(
-                "Зарядка останавливается на 100 %.",
-                "Charging stops at 100%.",
-                "充至 100% 停止充电。"));
+        menu.AddItem(TopUpText(service), () => Run(service.ToggleTopUpAsync),
+            @checked: service.Pending is not null,
+            tooltip: L.T("Прежний лимит вернётся после отключения питания или через 24 часа.",
+                "The previous limit returns when you unplug or after 24 hours.",
+                "断开电源或 24 小时后恢复之前的限制。"));
     }
 
-    private static Task SetModeAsync(BatteryProtectionMode mode)
-        => HardwareCommand.ApplyAsync(
-            () => PrivilegedHardware.TryRunBatteryTaskAsync(mode),
-            "--set-battery-mode",
-            mode.ToString(),
-            L.T("Не удалось запустить настройку батареи.",
-                "Could not start battery configuration.",
-                "无法启动电池设置。"),
-            () =>
-            {
-                HardwareSettings.BatteryProtection = mode;
-                // Выбор человека нужен и после пробуждения: опрос датчиков
-                // перепишет BatteryProtection тем, что осталось в EC.
-                HardwareSettings.PreferredBatteryProtection = mode;
-            });
+    private static async void Run(Func<Task> action)
+    {
+        try { await action(); }
+        catch (System.ComponentModel.Win32Exception ex) when (ex.NativeErrorCode == 1223) { }
+        catch (Exception ex)
+        {
+            MessageBox.Show(ex.Message, "Honor PC Helper", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+    }
 }

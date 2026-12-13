@@ -1,29 +1,26 @@
+using System.Globalization;
+
 namespace HonorPCHelper;
 
-internal enum BatteryProtectionMode
-{
-    Disabled,
-    Home,
-    Office,
-    Travel
-}
+internal enum BatteryProtectionMode { Disabled, Home, Office, Travel }
 
-internal sealed class BatteryProtectionController
+internal readonly record struct ChargeRange(int Start, int End)
 {
-    private const ulong SetThresholdsCommand = 0x00001003;
+    // Keep the four original names readable by older installations. Custom
+    // ranges are constrained at the UI, import and privileged firmware boundary.
+    internal bool IsValid => Start is >= 0 and <= 95 && End is >= 40 and <= 100 && End - Start >= 5;
+    internal static ChargeRange Full => new(0, 100);
 
-    /// <summary>Пороги начала и конца зарядки, которые режим пишет в EC.</summary>
-    internal static (int Start, int End) Thresholds(BatteryProtectionMode mode) => mode switch
+    internal static ChargeRange For(BatteryProtectionMode mode) => mode switch
     {
-        BatteryProtectionMode.Home => (40, 70),
-        BatteryProtectionMode.Office => (70, 90),
-        BatteryProtectionMode.Travel => (95, 100),
-        BatteryProtectionMode.Disabled => (0, 100),
+        BatteryProtectionMode.Home => new(40, 70),
+        BatteryProtectionMode.Office => new(70, 90),
+        BatteryProtectionMode.Travel => new(95, 100),
+        BatteryProtectionMode.Disabled => Full,
         _ => throw new ArgumentOutOfRangeException(nameof(mode))
     };
 
-    /// <summary>Режим по порогам, прочитанным из EC; null - пара порогов не наша.</summary>
-    internal static BatteryProtectionMode? FromThresholds(int? start, int? end) => (start, end) switch
+    internal BatteryProtectionMode? Preset => (Start, End) switch
     {
         (40, 70) => BatteryProtectionMode.Home,
         (70, 90) => BatteryProtectionMode.Office,
@@ -32,23 +29,106 @@ internal sealed class BatteryProtectionController
         _ => null
     };
 
-    internal void SetMode(BatteryProtectionMode mode)
+    internal static ChargeRange? Parse(string? text)
     {
-        var thresholds = Thresholds(mode);
+        if (string.IsNullOrEmpty(text))
+            return null;
+        if (char.IsLetter(text[0]) && Enum.TryParse<BatteryProtectionMode>(text, true, out var mode)
+            && Enum.IsDefined(mode) && mode.ToString().Equals(text, StringComparison.OrdinalIgnoreCase))
+            return For(mode);
 
-        using var session = new HonorWmiSession();
-        if (mode == BatteryProtectionMode.Disabled)
-        {
-            SetThresholds(session, 0, 0);
-            Thread.Sleep(1000);
-        }
-
-        SetThresholds(session, thresholds.Start, thresholds.End);
+        var parts = text.Split('-');
+        if (parts.Length != 2
+            || !int.TryParse(parts[0], NumberStyles.None, CultureInfo.InvariantCulture, out var start)
+            || !int.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out var end))
+            return null;
+        var range = new ChargeRange(start, end);
+        return range.IsValid ? range : null;
     }
 
-    private static void SetThresholds(HonorWmiSession session, int start, int end)
+    internal string Encode() => Preset?.ToString() ?? FormattableString.Invariant($"{Start}-{End}");
+    public override string ToString() => $"{Start}–{End}%";
+}
+
+internal static class BatteryProtectionController
+{
+    private const ulong SetThresholdsCommand = 0x00001003;
+    internal const ulong GetThresholdsCommand = 0x00001103;
+
+    internal static bool TryApply(string? value)
     {
-        var command = SetThresholdsCommand | ((ulong)start << 16) | ((ulong)end << 24);
-        session.Call(command);
+        if (ChargeRange.Parse(value) is not { } range)
+            return false;
+        using var session = new HonorWmiSession();
+        var previous = Read(session);
+        if (range.Preset is null && previous is null)
+            throw Unsupported();
+        if (previous == range)
+            return true;
+
+        try
+        {
+            Write(session, range);
+            if (previous is not null && !WaitFor(session, range))
+                throw Unsupported();
+        }
+        catch
+        {
+            // Some firmware accepts the command but clamps the range. Never
+            // store the requested value as confirmed in that case.
+            if (previous is { } original)
+            {
+                try
+                {
+                    Write(session, original);
+                    if (!WaitFor(session, original))
+                        AppLog.Error("Charge limit rollback could not be confirmed");
+                }
+                catch (Exception ex) { AppLog.Error("Charge limit rollback failed", ex); }
+            }
+            throw;
+        }
+        return true;
+    }
+
+    private static InvalidOperationException Unsupported() => new(L.T(
+        "Контроллер не подтвердил пороги. Проверьте лимит заряда и выберите стандартный режим.",
+        "The controller did not confirm the limits. Check the charge range and use a preset.",
+        "控制器未确认充电阈值。请检查充电范围并选择预设模式。"));
+
+    private static ChargeRange? Read(HonorWmiSession session)
+    {
+        try
+        {
+            var output = session.Call(GetThresholdsCommand);
+            if (output.Length >= 3 && new ChargeRange(output[1], output[2]) is { IsValid: true } range)
+                return range;
+        }
+        catch (HonorWmiCommandException) { /* Some models only support writes. */ }
+        return null;
+    }
+
+    private static bool WaitFor(HonorWmiSession session, ChargeRange range)
+    {
+        for (var i = 0; i < 4; i++)
+        {
+            if (i > 0)
+                Thread.Sleep(200);
+            if (Read(session) == range)
+                return true;
+        }
+        return false;
+    }
+
+    private static void Write(HonorWmiSession session, ChargeRange range)
+    {
+        if (!range.IsValid)
+            throw new ArgumentOutOfRangeException(nameof(range));
+        if (range == ChargeRange.Full)
+        {
+            session.Call(SetThresholdsCommand);
+            Thread.Sleep(1000);
+        }
+        session.Call(SetThresholdsCommand | ((ulong)range.Start << 16) | ((ulong)range.End << 24));
     }
 }

@@ -47,14 +47,7 @@ internal static class DiagnosticsService
         };
         var protection = hasHardwareState && hardwareState.ChargeStart.HasValue && hardwareState.ChargeEnd.HasValue
             ? $"{hardwareState.ChargeStart}–{hardwareState.ChargeEnd}%"
-            : state.BatteryProtection switch
-            {
-                BatteryProtectionMode.Home => "40–70%",
-                BatteryProtectionMode.Office => "70–90%",
-                BatteryProtectionMode.Travel => "95–100%",
-                BatteryProtectionMode.Disabled => L.T("выкл.", "off", "关"),
-                _ => "?"
-            };
+            : state.BatteryProtection?.ToString() ?? "?";
         var text = _buffer ??= new System.Text.StringBuilder(MaxTooltipLength + 32);
         text.Clear();
         // Строки разделяются одним \n: подсказка ограничена 127 символами,

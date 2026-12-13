@@ -50,7 +50,6 @@ internal static class HardwareSensorController
     private const ulong FanSpeedGetCommand = 0x00000802;
     private const ulong TemperatureGetCommand = 0x00000202;
     private const ulong KeyboardBacklightModeGetCommand = 0x00001306;
-    private const ulong BatteryThresholdsGetCommand = 0x00001103;
     private const ulong PerformanceModeGetCommand = 0x00000E04;
 
     // EC обновляет обороты раз в секунду, и чтение посреди обновления даёт
@@ -96,9 +95,11 @@ internal static class HardwareSensorController
             0x04 => KeyboardBacklightLevel.High,
             _ => HardwareSettings.KeyboardBacklight
         };
-        HardwareSettings.BatteryProtection =
-            BatteryProtectionController.FromThresholds(chargeStart, chargeEnd)
-            ?? HardwareSettings.BatteryProtection;
+        if (chargeStart.HasValue && chargeEnd.HasValue)
+        {
+            var range = new ChargeRange(chargeStart.Value, chargeEnd.Value);
+            HardwareSettings.BatteryProtection = range.IsValid ? range : null;
+        }
     }
 
     // Ответ 02 08: байты 1-2 - фактические обороты, 3-4 - целевые, на которые выводит прошивка.
@@ -162,7 +163,7 @@ internal static class HardwareSensorController
     {
         try
         {
-            var output = session.Call(BatteryThresholdsGetCommand);
+            var output = session.Call(BatteryProtectionController.GetThresholdsCommand);
             var start = output.Length > 1 ? (int?)output[1] : null;
             var end = output.Length > 2 ? (int?)output[2] : null;
             return (start, end);

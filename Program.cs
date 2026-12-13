@@ -162,13 +162,7 @@ internal static class Program
     };
 
     private static bool SetBatteryMode(string? value)
-    {
-        if (!Enum.TryParse<BatteryProtectionMode>(value, true, out var mode))
-            return false;
-
-        new BatteryProtectionController().SetMode(mode);
-        return true;
-    }
+        => BatteryProtectionController.TryApply(value);
 
     private static bool SetPowerUnlock(string? value)
     {

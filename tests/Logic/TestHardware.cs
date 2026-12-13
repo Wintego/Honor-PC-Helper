@@ -5,8 +5,9 @@ namespace HonorPCHelper;
 
 internal static class HardwareSettings
 {
-    internal static BatteryProtectionMode? PreferredBatteryProtection { get; set; } = BatteryProtectionMode.Home;
-    internal static BatteryProtectionMode? BatteryProtection { get; set; } = BatteryProtectionMode.Home;
+    internal static ChargeRange? PreferredBatteryProtection { get; set; } = ChargeRange.For(BatteryProtectionMode.Home);
+    internal static ChargeRange? BatteryProtection { get; set; } = ChargeRange.For(BatteryProtectionMode.Home);
+    internal static string? TopUp { get; set; }
     internal static string? SensorSnapshot { get; set; }
     internal static KeyboardBacklightLevel? KeyboardBacklight { get; set; } = KeyboardBacklightLevel.Low;
     internal static bool HunterModeActive { get; set; }
@@ -21,19 +22,23 @@ internal static class HardwareSettings
 
 internal static class PrivilegedHardware
 {
-    internal static BatteryProtectionMode Battery = BatteryProtectionMode.Home;
+    internal static ChargeRange Battery = ChargeRange.For(BatteryProtectionMode.Home);
+    internal static bool CanWrite = true;
     internal static KeyboardBacklightLevel Light = KeyboardBacklightLevel.Low;
     internal static bool AreTasksAvailable() => true;
-    internal static Task<bool> TryRunBatteryTaskSilentlyAsync(BatteryProtectionMode mode)
+    internal static Task<bool> TryRunBatteryTaskAsync(ChargeRange mode, Elevation elevation)
     {
+        if (!CanWrite)
+            return Task.FromResult(false);
         Battery = mode;
         return Task.FromResult(true);
     }
+    internal static Task<bool> TryReadSensorsTaskAsync() => TryReadSensorsSilentlyAsync();
     internal static Func<Task>? OnRead;
     internal static async Task<bool> TryReadSensorsSilentlyAsync()
     {
         if (OnRead != null) await OnRead();
-        var (start, end) = BatteryProtectionController.Thresholds(Battery);
+        var (start, end) = Battery;
         HardwareSettings.SensorSnapshot = new HardwareSensorSnapshot(DateTime.UtcNow, null, null, null, null, null, start, end, null, null, null).Serialize("read");
         return true;
     }
@@ -69,14 +74,15 @@ internal sealed class HonorWmiCommandException : Exception {}
 
 internal sealed class HonorWmiSession : IDisposable
 {
-    internal byte[] Call(ulong command) => throw new NotSupportedException();
+    internal static Func<ulong, byte[]>? Invoke;
+    internal byte[] Call(ulong command) => Invoke?.Invoke(command) ?? throw new NotSupportedException();
     public void Dispose() {}
 }
 
 internal static class AppLog
 {
     internal static void Info(string text) => Console.WriteLine(text);
-    internal static void Error(string text, Exception ex) => throw new InvalidOperationException(text, ex);
+    internal static void Error(string text, Exception? ex = null) => Console.WriteLine(text + ex?.Message);
 }
 
 internal sealed class ApplicationUpdateService

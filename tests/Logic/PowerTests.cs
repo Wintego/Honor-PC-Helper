@@ -5,37 +5,33 @@ public sealed class PowerTests
     [Fact]
     public async Task ManualChargeChoiceSurvivesWake()
     {
-        using var service = new BatteryProtectionService(5);
-        HardwareSettings.PreferredBatteryProtection = BatteryProtectionMode.Home;
-        PrivilegedHardware.Battery = BatteryProtectionMode.Disabled;
+        using var service = new BatteryProtectionService(() => true, 5);
+        HardwareSettings.PreferredBatteryProtection = ChargeRange.For(BatteryProtectionMode.Home);
+        PrivilegedHardware.Battery = ChargeRange.For(BatteryProtectionMode.Disabled);
         await service.RestoreAfterResumeAsync();
-        Assert.Equal(BatteryProtectionMode.Home, PrivilegedHardware.Battery);
+        Assert.Equal(ChargeRange.For(BatteryProtectionMode.Home), PrivilegedHardware.Battery);
 
         var restore = service.RestoreAfterResumeAsync();
-        await service.ChangeAsync(() =>
-        {
-            HardwareSettings.PreferredBatteryProtection = PrivilegedHardware.Battery = BatteryProtectionMode.Travel;
-            return Task.CompletedTask;
-        });
+        await service.SetAsync(ChargeRange.For(BatteryProtectionMode.Travel));
         await restore;
-        Assert.Equal(BatteryProtectionMode.Travel, PrivilegedHardware.Battery);
+        Assert.Equal(ChargeRange.For(BatteryProtectionMode.Travel), PrivilegedHardware.Battery);
     }
 
     [Fact]
     public async Task SettingChangedWhileReadingIsNotOverwritten()
     {
-        using var service = new BatteryProtectionService(1);
-        HardwareSettings.PreferredBatteryProtection = BatteryProtectionMode.Home;
-        PrivilegedHardware.Battery = BatteryProtectionMode.Travel;
+        using var service = new BatteryProtectionService(() => true, 1);
+        HardwareSettings.PreferredBatteryProtection = ChargeRange.For(BatteryProtectionMode.Home);
+        PrivilegedHardware.Battery = ChargeRange.For(BatteryProtectionMode.Travel);
         PrivilegedHardware.OnRead = () =>
         {
-            HardwareSettings.PreferredBatteryProtection = BatteryProtectionMode.Travel;
+            HardwareSettings.PreferredBatteryProtection = ChargeRange.For(BatteryProtectionMode.Travel);
             return Task.CompletedTask;
         };
         try
         {
             await service.RestoreAfterResumeAsync();
-            Assert.Equal(BatteryProtectionMode.Travel, PrivilegedHardware.Battery);
+            Assert.Equal(ChargeRange.For(BatteryProtectionMode.Travel), PrivilegedHardware.Battery);
         }
         finally { PrivilegedHardware.OnRead = null; }
     }

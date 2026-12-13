@@ -40,6 +40,7 @@ internal sealed class HelperApplicationContext : ApplicationContext
     private IntPtr _displayNotification;
     private IntPtr _hidNotification;
     private readonly System.Windows.Forms.Timer _deviceChangeTimer;
+    private readonly System.Windows.Forms.Timer _maintenanceTimer = new() { Interval = 60_000 };
     private Point _lastTrayMousePosition;
     private string _tooltipCache = string.Empty;
     private long _lastTooltipUpdate;
@@ -74,7 +75,9 @@ internal sealed class HelperApplicationContext : ApplicationContext
             0, 0, 0, 0,
             NativeMethods.SwpNoMove | NativeMethods.SwpNoSize | NativeMethods.SwpNoActivate);
         _backlightSchedule = new BacklightScheduleService();
-        _batteryProtection = new BatteryProtectionService();
+        _batteryProtection = new BatteryProtectionService(OnAcPower);
+        _maintenanceTimer.Tick += (_, _) => _ = _batteryProtection.RestoreTopUpIfDueAsync();
+        _maintenanceTimer.Start();
         _micMute = new MicMuteService();
         _cameraMute = new CameraMuteService();
         _refreshRate = new RefreshRateService();
@@ -184,6 +187,7 @@ internal sealed class HelperApplicationContext : ApplicationContext
         }
 
         _applicationUpdates.Start();
+        _ = _batteryProtection.RestoreTopUpIfDueAsync();
 
         // Право записи выключателя камеры выдаётся заранее и в стороне от
         // остального запуска: секунда на привилегированную задачу иначе
@@ -261,6 +265,7 @@ internal sealed class HelperApplicationContext : ApplicationContext
             _uiDispatcher.Dispose();
             _trayHoverTimer.Dispose();
             _deviceChangeTimer.Dispose();
+            _maintenanceTimer.Dispose();
             _notifyIcon.Visible = false;
             _notifyIcon.Dispose();
             _window.DestroyHandle();
@@ -813,6 +818,13 @@ internal sealed class HelperApplicationContext : ApplicationContext
         _notifyIcon.Icon = icon;
     }
 
+    private static bool? OnAcPower() => SystemInformation.PowerStatus.PowerLineStatus switch
+    {
+        PowerLineStatus.Online => true,
+        PowerLineStatus.Offline => false,
+        _ => null
+    };
+
     private async void OnSystemPowerModeChanged(object sender, Microsoft.Win32.PowerModeChangedEventArgs eventArgs)
     {
         // Уход в сон и отключение зарядки человек с приложением не связывает:
@@ -836,6 +848,7 @@ internal sealed class HelperApplicationContext : ApplicationContext
 
             // Отключение и подключение зарядки - единственный повод менять
             // частоту: в остальное время выбор человека не трогается.
+            _ = _batteryProtection.RestoreTopUpIfDueAsync();
             _ = _refreshRate.ApplyAsync("power");
             _discreteGpu.Request("power");
             return;
