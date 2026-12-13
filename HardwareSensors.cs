@@ -13,7 +13,7 @@ internal readonly record struct HardwareSensorSnapshot(
     int? Fan2TargetRpm,
     int? PerformanceMode)
 {
-    internal bool IsFresh => DateTime.UtcNow - SampledAt < TimeSpan.FromSeconds(30);
+    internal bool IsFresh => (DateTime.UtcNow - SampledAt).TotalSeconds is >= 0 and < 30;
 
     internal string Serialize(string requestId)
         => string.Join('|', requestId, SampledAt.Ticks, Fan1Rpm, Fan2Rpm, CpuTemperature,
@@ -25,7 +25,8 @@ internal readonly record struct HardwareSensorSnapshot(
         snapshot = default;
         var parts = value?.Split('|');
         // Девять полей пишут прежние версии: фоновая задача может ещё указывать на старый файл.
-        if (parts is not { Length: 9 or 12 } || !long.TryParse(parts[1], out var ticks))
+        if (parts is not { Length: 9 or 12 } || !long.TryParse(parts[1], out var ticks)
+            || ticks < DateTime.MinValue.Ticks || ticks > DateTime.MaxValue.Ticks)
             return false;
 
         var extended = parts.Length == 12;

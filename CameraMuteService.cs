@@ -63,7 +63,8 @@ internal sealed class CameraMuteService
             if (!Apply(target))
                 return null;
 
-            AppLog.Info($"Camera {(target ? "disabled" : "enabled")} by Fn key");
+            // Драйвер может игнорировать CameraStatus даже после успешной записи.
+            AppLog.Info($"Camera {(target ? "off" : "on")} requested by Fn key");
             return target;
         }
     }

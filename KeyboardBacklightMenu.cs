@@ -29,7 +29,7 @@ internal static class KeyboardBacklightMenu
         foreach (var (value, ru, en, zh) in Levels)
             menu.AddItem(
                 L.T(ru, en, zh),
-                async () => await ApplyLevelAsync(value, scheduleService),
+                async () => await scheduleService.ChangeAsync(() => ApplyLevelAsync(value, scheduleService)),
                 @checked: level == value);
 
         menu.AddSeparator();
@@ -39,7 +39,7 @@ internal static class KeyboardBacklightMenu
         foreach (var (seconds, ru, en, zh) in Timeouts)
             menu.AddItem(
                 L.T(ru, en, zh),
-                async () => await ApplyTimeoutAsync(seconds),
+                async () => await scheduleService.ChangeAsync(() => ApplyTimeoutAsync(seconds)),
                 @checked: timeout == seconds);
 
         menu.AddSeparator();

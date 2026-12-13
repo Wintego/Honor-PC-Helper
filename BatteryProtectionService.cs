@@ -11,49 +11,70 @@ namespace HonorPCHelper;
 /// </summary>
 internal sealed class BatteryProtectionService : IDisposable
 {
-    private const int CheckDelayMilliseconds = 3000;
+    private readonly int _checkDelayMilliseconds;
     private const int CheckCount = 3;
     private readonly SemaphoreSlim _restoreLock = new(1, 1);
-    private bool _disposed;
+    private volatile bool _disposed;
+    private int _revision;
+
+    internal BatteryProtectionService(int checkDelayMilliseconds = 3000)
+        => _checkDelayMilliseconds = checkDelayMilliseconds;
+
+    // Приоритет у ручного выбора. Если запись уже началась, завершаем её
+    // до применения нового режима. Прежние повторы больше не нужны.
+    internal async Task ChangeAsync(Func<Task> change)
+    {
+        Interlocked.Increment(ref _revision);
+        await _restoreLock.WaitAsync();
+        try
+        {
+            if (!_disposed)
+                await change();
+        }
+        finally { _restoreLock.Release(); }
+    }
 
     internal async Task RestoreAfterResumeAsync()
     {
+        var revision = Volatile.Read(ref _revision);
         if (_disposed || HardwareSettings.PreferredBatteryProtection is not { } preferred)
             return;
 
         // Восстановление идёт само по себе, без участия человека, поэтому оно
         // возможно только через фоновую задачу: показывать запрос UAC после
         // каждого открытия крышки нельзя.
-        if (!PrivilegedHardware.AreTasksAvailable() || !await _restoreLock.WaitAsync(0))
+        if (!PrivilegedHardware.AreTasksAvailable())
             return;
 
-        try
+        bool Obsolete() => _disposed || revision != Volatile.Read(ref _revision)
+            || HardwareSettings.PreferredBatteryProtection != preferred;
+
+        for (var attempt = 0; attempt < CheckCount; attempt++)
         {
-            var expected = BatteryProtectionController.Thresholds(preferred);
-            for (var attempt = 0; attempt < CheckCount && !_disposed; attempt++)
+            await Task.Delay(_checkDelayMilliseconds);
+            if (Obsolete())
+                return;
+
+            await _restoreLock.WaitAsync();
+            try
             {
-                await Task.Delay(CheckDelayMilliseconds);
-                if (_disposed)
+                if (Obsolete())
                     return;
+                var current = await ReadThresholdsAsync();
+                if (Obsolete())
+                    return;
+                if (current == BatteryProtectionController.Thresholds(preferred))
+                    continue;
 
-                try
-                {
-                    if (await ReadThresholdsAsync() == expected)
-                        continue;
-
-                    AppLog.Info($"Charge thresholds were lost after resume, restoring {preferred}");
-                    if (await PrivilegedHardware.TryRunBatteryTaskSilentlyAsync(preferred))
-                        HardwareSettings.BatteryProtection = preferred;
-                }
-                catch (Exception exception)
-                {
-                    AppLog.Error("Charge limit restore after resume failed", exception);
-                }
+                AppLog.Info($"Charge thresholds were lost after resume, restoring {preferred}");
+                if (await PrivilegedHardware.TryRunBatteryTaskSilentlyAsync(preferred) && !Obsolete())
+                    HardwareSettings.BatteryProtection = preferred;
             }
-        }
-        finally
-        {
-            _restoreLock.Release();
+            catch (Exception exception)
+            {
+                AppLog.Error("Charge limit restore after resume failed", exception);
+            }
+            finally { _restoreLock.Release(); }
         }
     }
 
@@ -73,6 +94,5 @@ internal sealed class BatteryProtectionService : IDisposable
     public void Dispose()
     {
         _disposed = true;
-        _restoreLock.Dispose();
     }
 }

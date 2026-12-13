@@ -41,27 +41,35 @@ internal sealed class ApplicationUpdateWatcher : IDisposable
         Changed?.Invoke();
     }
 
-    private readonly ApplicationUpdateService _service = new();
     private readonly CancellationTokenSource _cancellation = new();
 
     internal void Start() => _ = RunAsync(_cancellation.Token);
 
-    private async Task RunAsync(CancellationToken cancellationToken)
+    private Task RunAsync(CancellationToken token) =>
+        WatchAsync(new ApplicationUpdateService().CheckAsync, FirstDelay, Interval, token);
+
+    internal static async Task WatchAsync(
+        Func<CancellationToken, Task<ApplicationUpdateCheck?>> checkForUpdates,
+        TimeSpan delay, TimeSpan interval, CancellationToken cancellationToken)
     {
-        var delay = FirstDelay;
         while (!cancellationToken.IsCancellationRequested)
         {
             try
             {
                 await Task.Delay(delay, cancellationToken);
                 // Null - GitHub не ответил по существу: прежнее состояние точки остаётся.
-                var check = await _service.CheckAsync(cancellationToken);
+                var check = await checkForUpdates(cancellationToken);
                 if (check is not null)
                     Publish(check.Update);
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
                 return;
+            }
+            catch (OperationCanceledException)
+            {
+                // У запроса свой таймаут. Фоновая служба продолжает работу.
+                AppLog.Info("Application update check timed out");
             }
             catch (Exception exception)
             {
@@ -69,7 +77,7 @@ internal sealed class ApplicationUpdateWatcher : IDisposable
                 // проверке это пройдёт само, поэтому только запись в журнал.
                 AppLog.Error("Background application update check failed", exception);
             }
-            delay = Interval;
+            delay = interval;
         }
     }
 

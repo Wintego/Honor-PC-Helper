@@ -321,5 +321,5 @@ internal static class HardwareSettings
         => WriteString(name, value?.ToString());
 
     private static T? ParseEnum<T>(string? value) where T : struct, Enum
-        => Enum.TryParse<T>(value, out var parsed) ? parsed : null;
+        => Enum.TryParse<T>(value, out var parsed) && Enum.IsDefined(parsed) ? parsed : null;
 }

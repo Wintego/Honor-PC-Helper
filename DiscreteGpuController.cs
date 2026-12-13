@@ -168,9 +168,10 @@ internal static class DiscreteGpuController
             return;
         }
 
-        if (ReadPerformanceMode(session) == HunterMode)
+        var performanceMode = ReadPerformanceMode(session);
+        if (performanceMode is null or HunterMode)
         {
-            AppLog.Info("Discrete GPU: HUNTER mode is on, left on");
+            AppLog.Info("Discrete GPU: HUNTER or unknown performance mode, left on");
             return;
         }
 

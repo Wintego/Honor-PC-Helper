@@ -2,9 +2,10 @@ namespace HonorPCHelper;
 
 internal static class BatteryProtectionMenu
 {
-    internal static void Build(NativePopupMenu menu)
+    internal static void Build(NativePopupMenu menu, BatteryProtectionService service)
     {
-        var currentMode = HardwareSettings.BatteryProtection ?? BatteryProtectionMode.Home;
+        var currentMode = HardwareSettings.BatteryProtection;
+        Task ApplyModeAsync(BatteryProtectionMode mode) => service.ChangeAsync(() => SetModeAsync(mode));
 
         menu.AddItem(
             L.T("Отключено", "Disabled", "关闭"),
@@ -41,7 +42,7 @@ internal static class BatteryProtectionMenu
                 "充至 100% 停止充电。"));
     }
 
-    private static Task ApplyModeAsync(BatteryProtectionMode mode)
+    private static Task SetModeAsync(BatteryProtectionMode mode)
         => HardwareCommand.ApplyAsync(
             () => PrivilegedHardware.TryRunBatteryTaskAsync(mode),
             "--set-battery-mode",

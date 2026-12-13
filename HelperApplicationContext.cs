@@ -234,6 +234,7 @@ internal sealed class HelperApplicationContext : ApplicationContext
             _disposed = true;
             // Первым: включение видеокарты ждёт фоновую задачу, а значок
             // в трее пусть остаётся, пока приложение ещё работает.
+            _refreshRate.Cancel();
             _discreteGpu.Dispose();
             _touchpadService.Dispose();
             _powerModeEvents?.Dispose();
@@ -276,7 +277,7 @@ internal sealed class HelperApplicationContext : ApplicationContext
             L.T("Ограничение диапазона заряда для продления срока службы батареи.",
                 "Limit the charge range to extend battery lifespan.",
                 "限制充电区间，延长电池寿命。"));
-        BatteryProtectionMenu.Build(batterySub);
+        BatteryProtectionMenu.Build(batterySub, _batteryProtection);
 
         var backlightSub = menu.AddSubMenu(
             L.T("Клавиатура", "Keyboard", "键盘"),
@@ -549,6 +550,11 @@ internal sealed class HelperApplicationContext : ApplicationContext
         {
             if (_cameraMute.Toggle() is { } off)
                 ShowCameraNotification(off);
+            else
+                ShowNotification(L.T("Камера", "Camera", "摄像头"),
+                    L.T("Команда не выполнена. Проверьте видео перед звонком.",
+                        "Command failed. Check the video before your call.",
+                        "操作失败。请在通话前检查视频。"));
         });
     }
 
@@ -560,15 +566,15 @@ internal sealed class HelperApplicationContext : ApplicationContext
     {
         ShowNotification(
             off
-                ? L.T("Камера выключена", "Camera is off", "摄像头已关闭")
-                : L.T("Камера включена", "Camera is on", "摄像头已开启"),
+                ? L.T("Запрошено отключение встроенной камеры", "Built-in camera off requested", "已请求关闭内置摄像头")
+                : L.T("Запрошено включение встроенной камеры", "Built-in camera on requested", "已请求开启内置摄像头"),
             off
-                ? L.T("Приложения получают чёрный кадр.",
-                    "Apps receive a black frame.",
-                    "应用程序只会收到黑屏画面。")
-                : L.T("Изображение снова доступно приложениям.",
-                    "Video is available to apps again.",
-                    "应用程序可以再次获取画面。"));
+                ? L.T("Драйвер может не поддерживать F8. Убедитесь, что в приложении для звонков чёрный кадр.",
+                    "Some drivers ignore F8. Check for a black frame in your calling app.",
+                    "某些驱动不支持 F8。请在通话应用中确认画面已变黑。")
+                : L.T("Проверьте изображение в приложении для звонков.",
+                    "Check the video in your calling app.",
+                    "请在通话应用中检查画面。"));
     }
 
     // Клавиша F12. Открывает выделение области экрана - то же, что Win+Shift+S.
@@ -678,7 +684,7 @@ internal sealed class HelperApplicationContext : ApplicationContext
         Interlocked.Exchange(ref _lastSensorRefresh, Environment.TickCount64);
         try
         {
-            if (!await PrivilegedHardware.TryReadSensorsTaskAsync() || _disposed || _uiDispatcher.IsDisposed)
+            if (!await PrivilegedHardware.TryReadSensorsSilentlyAsync() || _disposed || _uiDispatcher.IsDisposed)
                 return;
 
             _discreteGpu.OnPerformanceModeRead();
@@ -813,6 +819,8 @@ internal sealed class HelperApplicationContext : ApplicationContext
         // окно UAC здесь недопустимо, режим снимается только через фоновую задачу.
         if (eventArgs.Mode == Microsoft.Win32.PowerModes.Suspend)
         {
+            Interlocked.Exchange(ref _lastResumeRestore, -ResumeDebounceMilliseconds);
+            _refreshRate.Cancel();
             _discreteGpu.Cancel();
             await DisablePerformanceModeAsync(Elevation.Never);
             return;
@@ -838,10 +846,7 @@ internal sealed class HelperApplicationContext : ApplicationContext
             HardwareSettings.PowerUnlock = false;
             HardwareSettings.PerformanceModeActive = false;
             HandlePowerModeChanged(false);
-            Interlocked.Exchange(ref _suppressBacklightEventsUntil, Environment.TickCount64 + ResumeSettleMilliseconds);
-            _ = _backlightSchedule.RestoreAfterResumeAsync();
-            _ = _batteryProtection.RestoreAfterResumeAsync();
-            _ = Task.Run(_micMute.Sync);
+            OnDisplayResume();
         }
     }
 

@@ -75,7 +75,7 @@ internal sealed class DiscreteGpuService : IDisposable
                 }
             }
 
-            if (await Task.Run(() => PrivilegedHardware.TryReadDiscreteGpu(Elevation.UnlessDeclined))
+            if (await Task.Run(() => PrivilegedHardware.TryReadDiscreteGpu(Elevation.Never))
                     .ConfigureAwait(false) is { } status)
                 HardwareSettings.DiscreteGpuSupported = status.HotSwitchSupported;
         }
@@ -252,6 +252,9 @@ internal sealed class DiscreteGpuService : IDisposable
                     idleSince ??= DateTime.UtcNow;
                     if (DateTime.UtcNow - idleSince >= IdleRequired)
                     {
+                        token.ThrowIfCancellationRequested();
+                        if (KeepDiscreteOn(HardwareSettings.DiscreteGpuMode))
+                            return;
                         await TurnOffAsync(trigger).ConfigureAwait(false);
                         return;
                     }
