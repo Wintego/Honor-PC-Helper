@@ -44,10 +44,14 @@ internal sealed class BatteryProtectionService : IDisposable
             HardwareSettings.TopUp = null;
         });
 
-    internal Task ToggleTopUpAsync()
+    internal Task ToggleTopUpAsync(TopUp? expected = null)
         => ChangeAsync(async () =>
         {
-            if (Pending is { } plan)
+            // A menu may have been open during an automatic restore. Do not
+            // start a second full charge from an obsolete Restore action.
+            if (Pending != expected)
+                return;
+            if (expected is { } plan)
             {
                 await FinishAsync(plan, Elevation.Interactive);
                 return;

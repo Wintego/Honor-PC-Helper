@@ -18,6 +18,7 @@ internal sealed class RefreshRateService
     private readonly SemaphoreSlim _apply = new(1, 1);
     private int _revision;
     private long _lastApply;
+    internal uint ProfileRate { get; set; }
 
     internal RefreshRateService(int debounceMilliseconds = 1_500)
     {
@@ -35,7 +36,7 @@ internal sealed class RefreshRateService
     internal async Task ApplyAsync(string trigger)
     {
         var revision = Interlocked.Increment(ref _revision);
-        if (!HardwareSettings.RefreshRateSwitch)
+        if (!HardwareSettings.RefreshRateSwitch && ProfileRate == 0)
             return;
 
         // Сразу обрабатываем первое событие, а после пачки сверяем последнее.
@@ -48,11 +49,11 @@ internal sealed class RefreshRateService
             var remaining = _debounceMilliseconds - (Environment.TickCount64 - _lastApply);
             if (remaining > 0)
                 await Task.Delay((int)remaining);
-            if (revision != Volatile.Read(ref _revision) || !HardwareSettings.RefreshRateSwitch)
+            if (revision != Volatile.Read(ref _revision) || !HardwareSettings.RefreshRateSwitch && ProfileRate == 0)
                 return;
             _lastApply = Environment.TickCount64;
 
-            if (RefreshRatePolicy.Target() is not { } target)
+            if (RefreshRatePolicy.Target(ProfileRate) is not { } target)
                 return;
 
             if (RefreshRateController.Query() is not { } mode)
@@ -74,7 +75,7 @@ internal sealed class RefreshRateService
 
             for (var attempt = 1; attempt <= Attempts; attempt++)
             {
-                if (revision != Volatile.Read(ref _revision) || RefreshRatePolicy.Target() != target)
+                if (revision != Volatile.Read(ref _revision) || RefreshRatePolicy.Target(ProfileRate) != target)
                     return;
                 if (await Task.Run(() => RefreshRateController.TrySet(mode, hertz)))
                 {

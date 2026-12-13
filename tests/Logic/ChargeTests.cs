@@ -75,6 +75,34 @@ public sealed class ChargeTests : IDisposable
     }
 
     [Fact]
+    public async Task StaleRestoreButtonCannotStartANewFullCharge()
+    {
+        var pluggedIn = true;
+        using var service = new BatteryProtectionService(() => pluggedIn);
+        PrivilegedHardware.Battery = new ChargeRange(60, 80);
+        await service.ToggleTopUpAsync();
+        var button = service.Pending;
+        Assert.NotNull(button);
+        pluggedIn = false;
+        await service.RestoreTopUpIfDueAsync();
+        pluggedIn = true;
+        await service.ToggleTopUpAsync(button);
+        Assert.Null(service.Pending);
+        Assert.Equal(new ChargeRange(60, 80), PrivilegedHardware.Battery);
+    }
+
+    [Fact]
+    public async Task ManualRestoreReturnsToSavedLimits()
+    {
+        using var service = new BatteryProtectionService(() => true);
+        PrivilegedHardware.Battery = new ChargeRange(60, 80);
+        await service.ToggleTopUpAsync();
+        await service.ToggleTopUpAsync(service.Pending);
+        Assert.Null(service.Pending);
+        Assert.Equal(new ChargeRange(60, 80), PrivilegedHardware.Battery);
+    }
+
+    [Fact]
     public async Task ExpiredOverrideRestoresEvenIfPowerStayedConnected()
     {
         using var service = new BatteryProtectionService(() => true);

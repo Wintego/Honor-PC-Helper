@@ -27,6 +27,16 @@ internal sealed class BacklightScheduleService : IDisposable
         finally { _applyLock.Release(); }
     }
 
+    internal Task SetLevelAsync(KeyboardBacklightLevel level, Elevation elevation)
+        => ChangeAsync(async () =>
+        {
+            if (!await PrivilegedHardware.TryRunBacklightTaskAsync(level, elevation))
+                throw new InvalidOperationException(L.T("Не удалось применить подсветку.",
+                    "Could not apply keyboard backlight.", "无法设置键盘背光。"));
+            HardwareSettings.KeyboardBacklight = level;
+            SetManualOverride();
+        });
+
     internal void Start() => _ = ApplyIfNeededAsync();
 
     internal async Task RestoreAfterResumeAsync()

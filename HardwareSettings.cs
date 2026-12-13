@@ -71,6 +71,18 @@ internal static class HardwareSettings
         }
     }
 
+    internal static string? PreferencesJson
+    {
+        get => ReadString("ControlCenter");
+        set => WriteString("ControlCenter", value);
+    }
+
+    internal static string? SnippingApp
+    {
+        get => ReadString("SnippingApp");
+        set => WriteString("SnippingApp", value);
+    }
+
     internal static string? SensorSnapshot
     {
         get => ReadString(SensorSnapshotValue);

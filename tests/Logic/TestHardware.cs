@@ -10,6 +10,7 @@ internal static class HardwareSettings
     internal static string? TopUp { get; set; }
     internal static string? SensorSnapshot { get; set; }
     internal static KeyboardBacklightLevel? KeyboardBacklight { get; set; } = KeyboardBacklightLevel.Low;
+    internal static bool PowerUnlock { get; set; }
     internal static bool HunterModeActive { get; set; }
     internal static bool PerformanceModeActive { get; set; }
     internal static bool RefreshRateSwitch => true;
@@ -25,7 +26,14 @@ internal static class PrivilegedHardware
     internal static ChargeRange Battery = ChargeRange.For(BatteryProtectionMode.Home);
     internal static bool CanWrite = true;
     internal static KeyboardBacklightLevel Light = KeyboardBacklightLevel.Low;
-    internal static bool AreTasksAvailable() => true;
+    internal static bool Available = true;
+    internal static bool AreTasksAvailable() => Available;
+    internal static Func<bool, Task>? OnPower;
+    internal static async Task<bool> TryRunPowerUnlockTaskAsync(bool enabled, Elevation elevation)
+    {
+        if (OnPower != null) await OnPower(enabled);
+        return CanWrite;
+    }
     internal static Task<bool> TryRunBatteryTaskAsync(ChargeRange mode, Elevation elevation)
     {
         if (!CanWrite)
@@ -51,10 +59,16 @@ internal static class PrivilegedHardware
         => TryRunBacklightStateTaskSilentlyAsync(level, 60);
 }
 
+internal static class PerformanceModePolicy
+{
+    internal static bool Allowed = true;
+    internal static bool CanEnable(out string reason) { reason = "AC required"; return Allowed; }
+}
+
 internal static class RefreshRatePolicy
 {
     internal static uint Desired = 60;
-    internal static uint? Target() => Desired;
+    internal static uint? Target(uint profileRate = 0) => profileRate != 0 ? profileRate : Desired;
 }
 
 internal static class RefreshRateController

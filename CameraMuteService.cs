@@ -17,41 +17,6 @@ internal sealed class CameraMuteService
     private bool _accessRequested;
 
     /// <summary>
-    /// Готовит быстрый путь заранее, при запуске приложения. Иначе выдача права
-    /// записи - запуск привилегированной задачи, около секунды - доставалась
-    /// первому нажатию F8, и клавиша отрабатывала с заметной задержкой ровно
-    /// один раз за установку.
-    ///
-    /// Окно UAC здесь недопустимо: запуск приложения человек с камерой
-    /// не связывает. Поэтому без зарегистрированной фоновой задачи подготовка
-    /// молча пропускается, и права выдаются по первому нажатию, как раньше.
-    /// </summary>
-    internal void Prepare()
-    {
-        lock (_gate)
-        {
-            if (_accessRequested || CameraMuteController.IsWriteAllowed())
-                return;
-
-            if (!PrivilegedHardware.AreTasksAvailable())
-                return;
-
-            // Неудача при запуске не должна лишать первое нажатие собственной
-            // попытки: во время загрузки системы планировщик бывает занят.
-            try
-            {
-                if (!GrantAccessOnce(Elevation.Never))
-                    _accessRequested = false;
-            }
-            catch (Exception exception)
-            {
-                AppLog.Error("Could not prepare camera switch access", exception);
-                _accessRequested = false;
-            }
-        }
-    }
-
-    /// <summary>
     /// Переключает камеру и возвращает новое состояние: true - выключена.
     /// null - переключить не удалось, причина уже в журнале.
     /// </summary>

@@ -10,23 +10,24 @@ internal static class BatteryProtectionMenu
         _ => L.T("Без ограничения", "No limit", "不限制")
     };
 
-    internal static string TopUpText(BatteryProtectionService service)
-        => service.Pending is { } plan
+    internal static string TopUpText(TopUp? pending)
+        => pending is { } plan
             ? L.T($"Вернуть {plan.Previous}", $"Restore {plan.Previous}", $"恢复 {plan.Previous}")
             : L.T("Зарядить до 100% один раз", "Charge to 100% once", "单次充至 100%");
 
     internal static void Build(NativePopupMenu menu, BatteryProtectionService service)
     {
         var current = HardwareSettings.BatteryProtection;
+        var pending = service.Pending;
         foreach (var preset in Enum.GetValues<BatteryProtectionMode>())
         {
             var range = ChargeRange.For(preset);
             menu.AddItem($"{Name(preset)}  {range}", () => Run(() => service.SetAsync(range)),
-                @checked: current == range && service.Pending is null);
+                @checked: current == range && pending is null);
         }
         menu.AddSeparator();
-        menu.AddItem(TopUpText(service), () => Run(service.ToggleTopUpAsync),
-            @checked: service.Pending is not null,
+        menu.AddItem(TopUpText(pending), () => Run(() => service.ToggleTopUpAsync(pending)),
+            @checked: pending is not null,
             tooltip: L.T("Прежний лимит вернётся после отключения питания или через 24 часа.",
                 "The previous limit returns when you unplug or after 24 hours.",
                 "断开电源或 24 小时后恢复之前的限制。"));

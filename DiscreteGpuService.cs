@@ -53,7 +53,7 @@ internal sealed class DiscreteGpuService : IDisposable
     /// сессия, и узнать, поддерживает ли прошивка переключение, - от этого
     /// зависит, будет ли пункт в меню.
     /// </summary>
-    internal async Task StartAsync()
+    internal async Task StartAsync(bool startup = true)
     {
         await _gate.WaitAsync().ConfigureAwait(false);
         try
@@ -61,7 +61,7 @@ internal sealed class DiscreteGpuService : IDisposable
             if (_disposed)
                 return;
 
-            if (RestorePending)
+            if (startup && RestorePending)
             {
                 AppLog.Info("Discrete GPU: restore flag left by the previous session");
                 try

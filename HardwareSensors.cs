@@ -119,7 +119,7 @@ internal static class HardwareSensorController
         }
     }
 
-    private static int? ReadPerformanceMode(HonorWmiSession session)
+    internal static int? ReadPerformanceMode(HonorWmiSession session)
     {
         try
         {
