@@ -82,7 +82,7 @@ internal sealed class ApplicationUpdateService
         Application.Exit();
     }
 
-    private static async Task ValidateDownloadedApplicationAsync(
+    internal static async Task ValidateDownloadedApplicationAsync(
         string path,
         ApplicationUpdate update,
         CancellationToken cancellationToken)

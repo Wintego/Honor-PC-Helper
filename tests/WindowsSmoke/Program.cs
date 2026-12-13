@@ -9,6 +9,11 @@ internal static partial class Program
     {
         try
         {
+            if (args is ["--verify-package", var pathToExe])
+            {
+                VerifyPackageAsync(pathToExe).GetAwaiter().GetResult();
+                return 0;
+            }
             var culture = new CultureInfo(args.ElementAtOrDefault(1) ?? "ru-RU");
             CultureInfo.CurrentCulture = CultureInfo.CurrentUICulture = culture;
             Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);
