@@ -6,17 +6,40 @@
 [![Downloads](https://img.shields.io/github/downloads/Wintego/Honor-PC-Helper/total)](https://github.com/Wintego/Honor-PC-Helper/releases)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011%20x64-blue)](#requirements)
 
-**Honor PC Helper** controls HONOR laptop hardware from the Windows tray: battery charge limit, keyboard backlight, performance mode, display refresh rate, turning the discrete NVIDIA card off (experimental), touchpad haptics and edge gestures, the microphone and camera function keys, and driver updates from HONOR's catalogs. It drives the HONOR BIOS WMI interface directly, so HONOR PC Manager does not have to be installed or running.
+**Honor PC Helper** controls HONOR laptop hardware through the BIOS WMI interface. You can manage charging, performance, display refresh rate, keyboard lighting, touchpad gestures, function keys and driver updates without installing HONOR PC Manager. Left-click the tray icon for the control center or right-click for the quick menu. The panel follows the Windows theme.
 
 One portable `.exe` (~49 MB, self-contained): no installer, no service, no telemetry. The only background network request is the app's own update check against GitHub Releases — 2 minutes after start, then every 6 hours. HONOR's driver catalogs are queried only while **Drivers** is open.
 
-![Honor PC Helper tray menu on a HONOR MagicBook: charge limit, keyboard backlight, performance mode and touchpad settings](Assets/Screenshot-en.png)
+![Honor PC Helper showing a CPU temperature graph](Assets/ControlCenter-en.png)
+
+*The screenshot uses simulated readings. A dash in the actual app means that a value is unavailable.*
+
+## Control center
+
+- **Overview** tracks the charge level, CPU and battery temperatures, two fans and battery power. Positive watts indicate charging and negative watts indicate discharging. This reading cannot measure total wall power. Choose a reading to see its last five minutes. History stays in memory while the window is open.
+- **Battery** shows design and full charge capacity, wear and cycle count when reported by Windows. Choose a start threshold of 0–95% and a stop threshold of 40–100%, at least five percentage points apart. For example, try 60–80%. Custom limits require firmware readback. If the controller rejects a request, the app attempts to restore the old limits.
+- **Charge to 100%** temporarily lifts an existing limit on AC power. Choose **Restore** to end it early. The app restores the previous range when you unplug or after 24 hours. If the app is closed it checks again at next launch. Consider enabling **Start with Windows** before a trip.
+- **Profiles** can be selected manually, by power source or during scheduled night hours. Enable sensors in Overview before using automatic profiles. Automation is off by default. Gaming requires AC and at least 20% charge. Profiles leave HUNTER to PC Manager.
+- **Devices** controls keyboard backlight, timeout and supported refresh rates. Temporary warmth works on a single compatible display. Normal exit restores the previous gamma ramp if another app has not changed it. Windows Night light is available directly. Active or passive cooling appears only if the Windows power scheme exposes the setting. There is no direct fan RPM control.
+- **Shortcuts** assigns functions to F7, F8 and F12 on compatible firmware. F10 and F11 become global Windows hotkeys only when assigned. You can select a custom screenshot app.
+- **Settings** includes startup, notifications and JSON transfer for profiles, key mappings, keyboard schedule, refresh rates and preferred thresholds. Import asks for confirmation. Startup, executable paths, live readings and temporary full charging stay local. Apply charge limits manually after import.
+
+| Profile | Mode | Keyboard light | Target refresh |
+| --- | --- | --- | --- |
+| Work | Smart | Low | 120 Hz |
+| Gaming | Performance | High | 120 Hz |
+| Battery | Smart | Off | 60 Hz |
+| Night | Smart | Low | 60 Hz |
+
+The app selects the nearest supported refresh rate. Multiple displays or full-screen protection can prevent a switch. Night hours can cross midnight.
 
 ## Tray menu
 
+![Honor PC Helper tray menu on a HONOR MagicBook: charge limit, keyboard backlight, performance mode and touchpad settings](Assets/Screenshot-en.png)
+
 | Menu item | Options | Effect |
 | --- | --- | --- |
-| **Charge limit** | Disabled (0–100%), Home 40–70%, Office 70–90%, Travel 95–100% | Writes both thresholds into the EC. They survive reboot and stay in effect while the app is not running |
+| **Charge limit** | No limit 0–100%, Home 40–70%, Office 70–90%, Travel 95–100%, one full charge | The controller retains both thresholds across reboots |
 | **Keyboard → Backlight** | Off, Weak, Strong | Sets the backlight level. Changes made from the keyboard are reflected in the menu |
 | **Keyboard → Timeout** | Never, 15 s, 30 s, 1 min (default), 5 min | Idle timeout after which the firmware turns the backlight off |
 | **Keyboard → Schedule** | On/off, turn-on hour, turn-off hour, level | Turns the backlight on and off at whole hours. Changing the level by hand suspends the schedule until the next boundary |
@@ -29,13 +52,15 @@ One portable `.exe` (~49 MB, self-contained): no installer, no service, no telem
 | **Drivers** | — | Opens the driver and BIOS window, see [Drivers](#drivers) |
 | **Start with Windows** | On/off checkbox | Adds or removes an `HKCU\…\Run` entry |
 
-Hovering the tray icon shows the live state: mode, backlight level, charge range, charge/discharge power in watts, CPU and battery temperature, both fan speeds (with the target speed, where the firmware reports one). The mode is read back from the firmware too, so a change made in PC Manager shows up. Sensors are polled at most once every 5 seconds and only while the pointer is on the icon.
+Hover over the tray icon to see available readings. Hovering and keeping the panel visible refresh readings about every five seconds. Minimizing the panel pauses its timer. Missing samples leave gaps on the graph.
 
 ## Function keys
 
+F7, F8 and F12 use firmware events. Change their default actions under **Shortcuts**. F10 and F11 remain available to other apps until you assign them here.
+
 **F7** mutes and unmutes the default recording device — the same mute Windows sound settings show — and sets the LED in the key to match. The LED follows a mute made anywhere else, such as from the volume mixer, and is restored at startup and after wake.
 
-**F8** turns the camera off and on and raises a system notification with the new state. The device stays connected and the switch works mid-call: apps receive a black frame. The state survives a reboot. The first press may ask for administrator rights once.
+By default **F8** asks the built-in camera driver to switch its state. The notification confirms that a request was sent. Some cameras ignore it. Check your video preview or use a physical shutter before relying on it for privacy. Windows may ask for elevation the first time.
 
 **F12** opens the screen snip overlay, the same as Win+Shift+S. Windows itself cannot assign anything to this key: it sends a firmware event and a scan code with no virtual key behind it.
 
@@ -52,27 +77,27 @@ Interface language follows the Windows display language: English, Russian, Simpl
 - No .NET runtime: the release build is self-contained
 - HONOR PC Manager does **not** have to be installed or running
 
-Developed and verified on a HONOR MagicBook Pro 14 2026 (`ZQC-P`, BIOS 1.10, Windows 11 26200). The available features depend on the machine and the BIOS: touchpad haptics and edge gestures exist only on force-pad models, some machines expose fewer sensors. Anything the firmware does not answer is hidden from the menu.
+The original tray app was tested on a HONOR MagicBook Pro 14 2026 (`ZQC-P`, BIOS 1.10, Windows 11 26200). Hardware support varies by model and BIOS. Some models expose fewer sensors. Touchpad haptics and edge gestures require a force pad. The [hardware checklist](tests/README.md#magicbook-hardware-checklist) covers testing the new controls on your laptop.
 
 ## Install and run
 
 1. Download `HonorPCHelper.exe` from the [latest release](https://github.com/Wintego/Honor-PC-Helper/releases/latest).
 2. Run it — no installation, no dependencies. The icon appears in the system tray.
-3. Left-click or right-click the icon to open the menu.
+3. Left-click the tray icon or run `HonorPCHelper.exe --panel`. Right-click for the quick menu. Closing the panel leaves the app in the tray.
 
 ### Administrator rights
 
-Hardware commands go through a Task Scheduler task named **Honor PC Helper Privileged Hardware**, which runs this same exe as the current user with the highest privileges and applies one pending command. The task is created the first time you change a hardware setting — that is the one and only UAC prompt. From then on every change, including sensor reads, goes through the task without elevation.
+Clicking **Enable sensors** or changing a hardware setting for the first time can prompt for elevation. The **Honor PC Helper Privileged Hardware** scheduled task runs this executable with elevated rights for an individual command. Keep it in a permanent directory writable only by trusted users. Background sensor checks use an existing task.
 
 The left-edge brightness gesture additionally needs a one-time permission on the ACPI-WMI data block `abbc0f5b-8ea1-11d1-a000-c90629100000` (`HKLM\SYSTEM\CurrentControlSet\Control\WMI\Security`). The privileged task grants it to your account on first use; until then brightness falls back to `WmiSetBrightness`, which changes brightness in 3% steps without the Windows OSD.
 
 ## Drivers
 
-**Drivers** in the tray menu opens a window with the BIOS version and the driver and software list. The device inventory is built in the background a minute after startup, out of the way of other startup apps, so the list is usually already populated when you open it.
+**Drivers and BIOS** reads installed versions on opening, refresh and successful driver import. Long lists scroll. The serial number is queried only when you click **Show**. HONOR receives the device model, OS version and component versions during compatibility checks. Closing the window cancels pending network requests.
 
 - The machine is matched against HONOR's catalogs by BIOS `DeviceTypeEx`/`CVersion`, board and product identifiers, CPU model and memory size.
 - Packages come from HONOR's update platform (`update.platform.hihonorcloud.com`) and, as a fallback, from the official support catalogs (`selfservice-ap/eu/cn.honor.com`). Links that answer 404/410 are dropped.
-- Green means the installed version matches the offered one, red means an update, grey means the local version could not be determined. A version counts as an update only when both numbers are comparable.
+- Red highlights available updates, green indicates checked versions that are current, and grey means unverified. The app can still show results from one service when another is unavailable.
 - Clicking a version downloads the package, verifies it and asks where to save it: SHA-256 when the server publishes one, Authenticode signature on every `.exe`, and an Honor/Huawei publisher when the file did not come from an official HONOR host. Archives are unpacked with path-traversal protection.
 - **The installer is never started for you.** You get a verified file and decide whether to run it.
 - **Driver export and import.** The buttons in the list header save every third-party driver in the system to a single zip (`pnputil /export-driver`) and put them back from such an archive or from a single `.inf` (`pnputil /add-driver … /subdirs /install`). Both run in a child process elevated once per operation through UAC; after an import the list is rebuilt, and a required restart is reported separately.
@@ -81,7 +106,7 @@ The same window shows the Honor PC Helper version and offers the update when a n
 
 ## Updating the app
 
-The app checks GitHub Releases in the background — 2 minutes after start, then every 6 hours — and whenever the Drivers window is open. While a newer version is available, a red dot sits in the top-right corner of the tray icon and an **Update to …** item appears in the menu; it opens the Drivers window and starts the install.
+The app checks [GitHub Releases](https://github.com/Wintego/Honor-PC-Helper/releases) two minutes after startup, every six hours thereafter and during a driver scan. It offers stable tags such as `v1.15.0` with a matching `HonorPCHelper.exe` and GitHub SHA-256 digest. A red dot on the tray icon signals an available update. Select **Update to …** or the version in the driver list to install it.
 
 The update is downloaded, then checked against the release asset size, the `sha256` digest published by GitHub, the PE header and the version resource. The running exe is renamed aside, the new build takes its place and starts as the ordinary user process — no administrator prompt, unless the exe lives in a write-protected folder such as `Program Files`. If anything fails, the previous build is put back. Leftovers are removed at the next start.
 
@@ -93,11 +118,11 @@ The update is downloaded, then checked against the release asset size, the `sha2
 | Autostart entry | `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` → `HonorPCHelper` |
 | Camera state | `HKLM\SOFTWARE\HONOR\ASvidDMFT\Settings\CameraStatus` |
 | Log (1 MB, rotated to `.1`) | `%LocalAppData%\HonorPCHelper\HonorPCHelper.log` |
-| Downloads (removed at next start) | `%LocalAppData%\HonorPCHelper\DriverUpdates`, `…\AppUpdates` |
+| Staging folders | `%LocalAppData%\HonorPCHelper\DriverUpdates` after each transfer and `…\AppUpdates` after updating or on next launch |
 | Flag "the app turned the NVIDIA card off" | `%LocalAppData%\HonorPCHelper\dgpu-restore.flag` |
 | Privileged task | Task Scheduler → `Honor PC Helper Privileged Hardware` |
 
-Charge thresholds and the backlight timeout are stored by the firmware itself, not by this app.
+The firmware retains charge thresholds and the backlight timeout. The Windows profile stores preferences and any pending restore after a one-time full charge.
 
 ## Command line
 
@@ -105,7 +130,8 @@ Without arguments the app runs as a tray icon.
 
 | Argument | Purpose |
 | --- | --- |
-| `--set-battery-mode <Disabled\|Home\|Office\|Travel>` | Applies the setting with elevation and registers the privileged task |
+| `--panel` | Opens the control center, activating the existing instance if running |
+| `--set-battery-mode <Disabled\|Home\|Office\|Travel\|60-80>` | Applies a preset or numeric range and registers the task when elevated |
 | `--set-keyboard-backlight <Off\|Low\|High>` | Same, for the backlight level |
 | `--set-keyboard-backlight-timeout <seconds>` | Same, for the idle timeout (0 = never) |
 | `--set-power-unlock <true\|false>` | Same, for performance mode |
@@ -125,13 +151,13 @@ Exit codes: `0` success, `1` failure, `2` the argument value was not understood.
 
 **A setting does not apply.** Look at `%LocalAppData%\HonorPCHelper\HonorPCHelper.log`; every rejected BIOS command is logged with its error code. If the privileged task was deleted or the exe was moved, the next change re-registers it with one UAC prompt.
 
-**The discrete graphics card is not turned off, or Graphics is missing from the menu.** The submenu appears only when the firmware reports hot switching support, checked once at every start. The card stays on while an app uses it, while any display runs on the NVIDIA adapter (including wireless displays and DisplayLink docks), in HUNTER mode, and for no longer than 10 minutes of waiting per power change or wake-up. Every check and command is in the log; if the card misbehaves, open an issue with the log attached.
+**Graphics is missing from the menu.** Enable sensors and check firmware support for hot switching. The NVIDIA card stays on if the performance state is unknown, a display uses it, or HUNTER is active. Redact personal information before sharing logs.
 
 **Fn+P is not reflected in the menu.** The app listens to `OemWMIEvent`; if the WMI event subscription could not start, the reason is in the log.
 
 **F7, F8 or F12 does nothing.** They ride on the same `OemWMIEvent` subscription as Fn+P, so check the log for that first. The event codes are `0x287` (microphone), `0x288` (camera) and `0x28E` (screenshot) on a MagicBook Pro 14; if yours sends something else, open an issue with the codes your machine reports.
 
-**F8 shows the notification but the camera keeps filming.** The model ships a camera without the Device MFT that reads `CameraStatus`. Open an issue with the laptop model and the camera's device ID from Device Manager.
+**The camera still shows video after F8.** The driver may ignore `CameraStatus`. Stop video in your app or use Windows privacy settings to deny camera access.
 
 **The brightness edge swipe changes brightness but shows no OSD.** The ACPI-WMI permission has not been granted yet — change any hardware setting once so the privileged task exists, then swipe again.
 
@@ -139,21 +165,21 @@ Exit codes: `0` success, `1` failure, `2` the argument value was not understood.
 
 ## Uninstall
 
+End any one-time charge and choose the desired permanent range before removing the app. Choose **No limit** to allow charging to 100%.
+
 1. Untick **Start with Windows**, then **Exit**.
 2. From an elevated prompt: `HonorPCHelper.exe --uninstall-privileged-tasks`.
 3. Delete `HKCU\Software\HonorPCHelper`, `%LocalAppData%\HonorPCHelper` and the exe.
 
-Set the charge limit to **Disabled** before removing the app if you want the battery to charge to 100% again — the thresholds live in the EC and stay there.
-
 ## Build from source
 
-Requires the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0):
+Install the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0) and run this command in PowerShell from the repository root.
 
 ```powershell
 .\build.ps1
 ```
 
-The result is a single self-contained, compressed `dist\HonorPCHelper.exe`.
+The script runs tests and builds the self-contained `dist\HonorPCHelper.exe` with a companion `dist\HonorPCHelper.exe.sha256`. To verify it, run `Get-FileHash .\dist\HonorPCHelper.exe -Algorithm SHA256`. Windows builds also run the UI checks.
 
 ## Donate
 
