@@ -34,7 +34,7 @@ internal sealed class ApplicationUpdateWatcher : IDisposable
     {
         lock (Gate)
         {
-            if (_available?.Version == update?.Version)
+            if (_available == update)
                 return;
             _available = update;
         }

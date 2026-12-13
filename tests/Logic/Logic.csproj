@@ -10,6 +10,6 @@
     <PackageReference Include="xunit" Version="2.9.3" />
     <PackageReference Include="xunit.runner.visualstudio" Version="3.1.5" PrivateAssets="all" />
     <Using Include="Xunit" />
-    <Compile Include="../../BatteryProtectionService.cs;../../BatteryProtectionController.cs;../../BacklightScheduleService.cs;../../HardwareSensors.cs;../../RefreshRateService.cs;../../ApplicationUpdateWatcher.cs" />
+    <Compile Include="../../BatteryProtectionService.cs;../../BatteryProtectionController.cs;../../BacklightScheduleService.cs;../../HardwareSensors.cs;../../RefreshRateService.cs;../../ApplicationUpdateWatcher.cs;../../ReleaseChannel.cs" />
   </ItemGroup>
 </Project>

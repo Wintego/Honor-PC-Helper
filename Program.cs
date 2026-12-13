@@ -98,9 +98,10 @@ internal static class Program
         if (!createdNew)
             return 0;
 
-        Task.Run(ApplicationUpdateService.RemoveUpdateLeftovers);
         ApplicationConfiguration.Initialize();
-        Application.Run(new HelperApplicationContext());
+        using var context = new HelperApplicationContext();
+        Task.Run(ApplicationUpdateService.RemoveUpdateLeftovers);
+        Application.Run(context);
         return 0;
     }
 

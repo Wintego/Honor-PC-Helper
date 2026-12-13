@@ -79,8 +79,6 @@ internal static class AppLog
     internal static void Error(string text, Exception ex) => throw new InvalidOperationException(text, ex);
 }
 
-internal sealed record ApplicationUpdate(Version Version);
-internal sealed record ApplicationUpdateCheck(ApplicationUpdate? Update);
 internal sealed class ApplicationUpdateService
 {
     public Task<ApplicationUpdateCheck?> CheckAsync(CancellationToken token)
