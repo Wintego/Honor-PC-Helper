@@ -8,9 +8,6 @@ namespace HonorPCHelper;
 internal sealed class DriverManagerForm : Form
 {
     private sealed record DriverRow(DriverComponent Component, Label Date, LinkLabel Version);
-    private sealed record UpdateCheck(DriverCheckResult Drivers, ApplicationUpdateCheck? Application);
-    private static readonly Lock UpdateCheckLock = new();
-    private static Task<UpdateCheck>? _firstUpdateCheckTask;
     // Шрифты общие для всех открытий окна: раньше каждая надпись создавала
     // свой Font, и GDI-объекты копились при каждом открытии списка драйверов.
     private static readonly Font BaseFont = new("Segoe UI", 9F);
@@ -18,7 +15,6 @@ internal sealed class DriverManagerForm : Form
     private static readonly Font LinkFont = new("Segoe UI", 9F, FontStyle.Underline);
     private static readonly Font LegendFont = new("Segoe UI", 8.5F);
     private static readonly Font LegendBoldFont = new("Segoe UI", 8.5F, FontStyle.Bold);
-    private static readonly TimeSpan InitialListTimeout = TimeSpan.FromSeconds(5);
     private readonly DriverUpdateService _service = new();
     private readonly ApplicationUpdateService _applicationUpdateService = new();
     private readonly Panel _content = new();
@@ -32,32 +28,40 @@ internal sealed class DriverManagerForm : Form
     private readonly ToolTip _toolTip = new();
     private readonly ProgressBar _progress = new();
     private readonly TextBox _serialNumber = new();
+    private readonly Button _showSerial = new();
     private readonly bool _dark = IsDarkTheme();
     private readonly Color _eco = Color.FromArgb(0, 184, 148);
     private readonly Color _turbo = Color.FromArgb(255, 45, 45);
     private readonly Color _background;
     private readonly Color _foreground;
     private readonly Color _muted;
-    private CancellationTokenSource? _scanCancellation;
-    private readonly CancellationTokenSource _transferCancellation = new();
-    private Task<IReadOnlyList<DriverComponent>>? _initialComponentsTask;
-    private IReadOnlyList<DriverComponent> _components = [];
-    private bool _initialListRendered;
+    private readonly CancellationTokenSource _lifetime = new();
+    private readonly DriverQueries _queries;
+    private bool _busy;
+    private bool _fitted;
+    private bool _resourcesDisposed;
     private readonly Dictionary<int, DriverRow> _driverRows = [];
     private LinkLabel? _applicationVersion;
     private ApplicationUpdate? _requestedApplicationUpdate;
 
-    internal DriverManagerForm(Task<IReadOnlyList<DriverComponent>>? initialComponentsTask = null)
+    internal sealed record DriverQueries(
+        Func<CancellationToken, Task<IReadOnlyList<DriverComponent>>> Inventory,
+        Func<IReadOnlyList<DriverComponent>, CancellationToken, Task<DriverCheckResult>> Catalog,
+        Func<CancellationToken, Task<ApplicationUpdateCheck?>> Application,
+        Func<string> Serial);
+
+    internal DriverManagerForm(DriverQueries? queries = null)
     {
-        _initialComponentsTask = initialComponentsTask;
+        _queries = queries ?? new(_service.BuildDeviceListAsync, _service.CheckAsync,
+            _applicationUpdateService.CheckAsync, ReadSerialNumber);
         _background = _dark ? Color.FromArgb(28, 28, 28) : Color.White;
         _foreground = _dark ? Color.WhiteSmoke : Color.FromArgb(30, 30, 30);
         _muted = _dark ? Color.FromArgb(135, 135, 135) : Color.Gray;
         Text = L.T("BIOS и обновления драйверов", "BIOS and Driver Updates", "BIOS 和驱动程序更新");
         StartPosition = FormStartPosition.CenterScreen;
-        MinimumSize = new Size(1050, 700);
-        Size = new Size(1280, 1050);
-        Opacity = 0;
+        var area = Screen.FromPoint(Cursor.Position).WorkingArea;
+        MinimumSize = new Size(Math.Min(760, area.Width), Math.Min(460, area.Height));
+        Size = new Size(Math.Min(1260, area.Width), Math.Min(800, area.Height));
         AutoScaleMode = AutoScaleMode.Dpi;
         ShowIcon = false;
         Font = BaseFont;
@@ -71,7 +75,7 @@ internal sealed class DriverManagerForm : Form
         ConfigureLegend();
 
         _content.Dock = DockStyle.Fill;
-        _content.AutoScroll = false;
+        _content.AutoScroll = true;
         _content.BackColor = _background;
         _content.Controls.Add(driversPanel);
         _content.Controls.Add(driversTitle);
@@ -86,34 +90,21 @@ internal sealed class DriverManagerForm : Form
         Controls.Add(_progress);
         Controls.Add(_legend);
 
-        _refreshButton.Click += async (_, _) => await ScanAsync(force: true);
-        Shown += (_, _) => BeginInvoke(async () => await InitializeAsync());
-        FormClosed += (_, _) =>
-        {
-            _scanCancellation?.Cancel();
-            _scanCancellation?.Dispose();
-            _transferCancellation.Cancel();
-            _transferCancellation.Dispose();
-            _toolTip.Dispose();
-        };
+        _refreshButton.Click += async (_, _) => await ScanAsync();
+        Shown += async (_, _) => await ScanAsync();
+        FormClosed += (_, _) => _lifetime.Cancel();
     }
 
-    /// <summary>
-    /// Список устройств собирается ещё при запуске программы, поэтому к моменту
-    /// открытия окна он обычно уже готов. Тогда строки появляются до первого
-    /// показа окна: оно открывается сразу нужной высоты и не подрастает через
-    /// секунду после открытия.
-    /// </summary>
-    protected override void OnLoad(EventArgs e)
+    protected override void Dispose(bool disposing)
     {
-        base.OnLoad(e);
-        var initialTask = _initialComponentsTask;
-        if (initialTask is not { IsCompletedSuccessfully: true }) return;
-        _initialComponentsTask = null;
-        _components = initialTask.Result;
-        RenderRows(_components, [], null);
-        SetCheckingLabel();
-        Opacity = 1;
+        if (disposing && !_resourcesDisposed)
+        {
+            _resourcesDisposed = true;
+            _lifetime.Cancel();
+            _lifetime.Dispose();
+            _toolTip.Dispose();
+        }
+        base.Dispose(disposing);
     }
 
     private Panel CreateTitle(string title, bool includeRefresh)
@@ -152,6 +143,7 @@ internal sealed class DriverManagerForm : Form
         _updatesLabel.AutoEllipsis = false;
         _refreshButton.Anchor = AnchorStyles.Top | AnchorStyles.Right;
         _refreshButton.Text = string.Empty;
+        _refreshButton.AccessibleName = L.T("Обновить список", "Refresh list", "刷新列表");
         _refreshButton.TextAlign = ContentAlignment.MiddleCenter;
         _refreshButton.Padding = Padding.Empty;
         _refreshButton.FlatStyle = FlatStyle.Flat;
@@ -300,16 +292,16 @@ internal sealed class DriverManagerForm : Form
     {
         var previousText = _updatesLabel.Text;
         var previousColor = _updatesLabel.ForeColor;
-        _exportButton.Enabled = false;
-        _importButton.Enabled = false;
-        _refreshButton.Enabled = false;
+        if (_busy)
+            return;
+        SetBusy(true);
         _updatesLabel.Text = busyText;
         _updatesLabel.ForeColor = _eco;
         _progress.Visible = true;
         var succeeded = false;
         try
         {
-            var result = await operation(_transferCancellation.Token);
+            var result = await operation(_lifetime.Token);
             if (IsDisposed)
                 return;
             succeeded = result.Succeeded;
@@ -335,20 +327,14 @@ internal sealed class DriverManagerForm : Form
                 _progress.Visible = false;
                 _updatesLabel.Text = previousText;
                 _updatesLabel.ForeColor = previousColor;
-                _exportButton.Enabled = true;
-                _importButton.Enabled = true;
-                _refreshButton.Enabled = true;
+                SetBusy(false);
             }
         }
 
         // Установленные версии изменились, поэтому список пересобирается
         // заново — иначе он показывал бы то, что было до импорта.
         if (succeeded && refreshAfterwards && !IsDisposed)
-        {
-            _components = await _service.BuildDeviceListAsync();
-            RenderRows(_components, [], null);
-            await ScanAsync(force: true);
-        }
+            await ScanAsync();
     }
 
     private Panel CreatePanel(TableLayoutPanel table)
@@ -382,7 +368,8 @@ internal sealed class DriverManagerForm : Form
         _legend.RowStyles.Add(new RowStyle(SizeType.Absolute, legendRowHeight));
         _legend.RowStyles.Add(new RowStyle(SizeType.Absolute, legendRowHeight));
         _legend.Controls.Add(LegendLabel(L.T("Серийный номер", "Serial", "序列号"), true), 0, 0);
-        _serialNumber.Text = "...";
+        _serialNumber.PlaceholderText = L.T("Скрыт", "Hidden", "已隐藏");
+        _serialNumber.AccessibleName = L.T("Серийный номер", "Serial number", "序列号");
         _serialNumber.ReadOnly = true;
         _serialNumber.Dock = DockStyle.Fill;
         _serialNumber.BorderStyle = BorderStyle.FixedSingle;
@@ -390,8 +377,29 @@ internal sealed class DriverManagerForm : Form
         _serialNumber.ForeColor = _foreground;
         _serialNumber.Margin = new Padding(4);
         _legend.Controls.Add(_serialNumber, 1, 0);
+        _showSerial.Text = L.T("Показать", "Show", "显示");
+        _showSerial.FlatStyle = FlatStyle.Flat;
+        _showSerial.AutoSize = true;
+        _showSerial.Anchor = AnchorStyles.Left;
+        _showSerial.Click += async (_, _) =>
+        {
+            if (_serialNumber.TextLength != 0)
+            {
+                _serialNumber.Text = string.Empty;
+                _showSerial.Text = L.T("Показать", "Show", "显示");
+                return;
+            }
+            _showSerial.Enabled = false;
+            await LoadSerialNumberAsync();
+            if (!IsDisposed)
+            {
+                _showSerial.Text = L.T("Скрыть", "Hide", "隐藏");
+                _showSerial.Enabled = true;
+            }
+        };
+        _legend.Controls.Add(_showSerial, 2, 0);
         _legend.Controls.Add(LegendLabel(L.T("Легенда", "Legend", "图例"), true), 0, 1);
-        _legend.Controls.Add(LegendLabel(L.T("Версия не определена", "Can't check local version", "无法检查本地版本"), false, _muted), 1, 1);
+        _legend.Controls.Add(LegendLabel(L.T("Версия не проверена", "Version not verified", "未验证版本"), false, _muted), 1, 1);
         _legend.Controls.Add(LegendLabel(L.T("Актуально", "Updated", "已更新"), false, _eco), 2, 1);
         _legend.Controls.Add(LegendLabel(L.T("Доступно обновление", "Update Available", "有可用更新"), false, _turbo), 3, 1);
     }
@@ -409,127 +417,102 @@ internal sealed class DriverManagerForm : Form
         Margin = new Padding(4)
     };
 
-    private async Task ScanAsync(bool force)
+    private async Task ScanAsync()
     {
-        _scanCancellation?.Cancel();
-        _scanCancellation?.Dispose();
-        _scanCancellation = new CancellationTokenSource();
-        var cancellation = _scanCancellation.Token;
+        if (_busy || IsDisposed)
+            return;
+        var cancellation = _lifetime.Token;
         SetBusy(true);
         _updatesLabel.Text = L.T("Проверка…", "Checking…", "正在检查…");
         _updatesLabel.ForeColor = _eco;
         try
         {
-            var checkTask = GetUpdateCheckTask(force, _components);
-            var check = await checkTask.WaitAsync(cancellation);
-            cancellation.ThrowIfCancellationRequested();
-            var result = check.Drivers;
-            var applicationCheck = check.Application;
-            if (!result.IsComplete)
+            // Re-enumerate on every refresh, including after a driver import.
+            // Neither the local inventory nor a failed network request is cached.
+            IReadOnlyList<DriverComponent> components = [];
+            var haveInventory = false;
+            try
             {
-                _updatesLabel.Text = L.T("Сервер HONOR не ответил, попробуйте позже", "HONOR server did not respond, try again later", "荣耀服务器无响应，请稍后再试");
-                _updatesLabel.ForeColor = _turbo;
-                return;
+                components = await _queries.Inventory(cancellation);
+                haveInventory = true;
             }
-            _components = result.Components;
-            ApplyUpdates(result.Updates, applicationCheck);
+            catch (Exception ex) when (!cancellation.IsCancellationRequested)
+            {
+                AppLog.Error("Driver device inventory failed", ex);
+            }
+            cancellation.ThrowIfCancellationRequested();
+            RenderRows(components, [], null);
+            if (_requestedApplicationUpdate != null)
+                return;
 
-            var count = result.Updates.Count(update => update.IsUpdate
-                    && _driverRows.ContainsKey(update.Component.Id))
-                + (applicationCheck?.Update is null ? 0 : 1);
-            _updatesLabel.Text = count == 0
-                ? L.T("Новых обновлений нет", "No new updates", "没有新更新")
-                : L.T($"Новых обновлений: {count}", $"New updates: {count}", $"新更新：{count}");
-            _updatesLabel.ForeColor = count == 0 ? _eco : _turbo;
+            var applicationTask = CheckApplicationAsync(cancellation);
+            DriverCheckResult? drivers = null;
+            if (haveInventory)
+            {
+                try
+                {
+                    drivers = await Task.Run(() => _queries.Catalog(components, cancellation), cancellation);
+                }
+                catch (Exception ex) when (!cancellation.IsCancellationRequested)
+                {
+                    AppLog.Error("HONOR catalog unavailable", ex);
+                }
+            }
+            var application = await applicationTask;
+            cancellation.ThrowIfCancellationRequested();
+            if (application != null)
+                ApplicationUpdateWatcher.Publish(application.Update);
+
+            var updates = drivers?.Updates ?? [];
+            if (drivers != null && drivers.Components.Any(c => c.Id > 0 && c.Id is not 87 and not 88
+                && !_driverRows.ContainsKey(c.Id)))
+                RenderRows(drivers.Components, updates, application);
+            ApplyUpdates(updates, application);
+
+            var count = updates.Count(u => u.IsUpdate && _driverRows.ContainsKey(u.Component.Id))
+                + (application?.Update == null ? 0 : 1);
+            var partial = !haveInventory ? L.T("Нет списка устройств", "No device list", "无法获取设备列表")
+                : drivers is not { IsComplete: true } ? L.T("HONOR недоступен", "HONOR unavailable", "荣耀服务不可用")
+                : application == null ? L.T("Нет данных о программе", "App status unknown", "程序版本未知") : null;
+            _updatesLabel.Text = partial != null
+                ? count > 0 ? $"{partial} · +{count}" : partial
+                : count == 0 ? L.T("Новых обновлений нет", "No new updates", "没有新更新")
+                    : L.T($"Новых обновлений: {count}", $"New updates: {count}", $"新更新：{count}");
+            _updatesLabel.ForeColor = count > 0 ? _turbo : partial == null ? _eco : _muted;
         }
-        catch (OperationCanceledException) { }
-        catch (Exception exception)
+        catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
+        catch (Exception ex)
         {
-            AppLog.Error("Driver update check failed", exception);
-            _updatesLabel.Text = L.T("Ошибка проверки", "Check failed", "检查失败");
-            _updatesLabel.ForeColor = _turbo;
+            AppLog.Error("Driver update check failed", ex);
+            if (!IsDisposed)
+            {
+                _updatesLabel.Text = L.T("Ошибка проверки", "Check failed", "检查失败");
+                _updatesLabel.ForeColor = _turbo;
+            }
         }
-        finally { SetBusy(false); }
+        finally
+        {
+            if (!IsDisposed)
+                SetBusy(false);
+        }
     }
 
-    private async Task InitializeAsync()
+    private async Task<ApplicationUpdateCheck?> CheckApplicationAsync(CancellationToken cancellation)
     {
-        _ = LoadSerialNumberAsync();
-        if (!_initialListRendered)
+        try { return await _queries.Application(cancellation); }
+        catch (Exception ex)
         {
-            // Пока список не собран, окно остаётся невидимым: иначе пользователь
-            // видит пустое окно, которое через секунду вырастает по высоте.
-            // Ожидание ограничено по времени, чтобы окно не пропало совсем,
-            // если инвентаризация устройств затянулась.
-            var loading = LoadInitialListAsync();
-            try { await loading.WaitAsync(InitialListTimeout); }
-            catch (TimeoutException) { }
-            catch (Exception exception) { AppLog.Error("Initial driver list failed", exception); }
-            if (IsDisposed) return;
-            Opacity = 1;
-            try { await loading; }
-            catch { /* причина уже записана в журнал */ }
+            if (!cancellation.IsCancellationRequested)
+                AppLog.Error("Application update check failed", ex);
+            return null;
         }
-        if (!IsDisposed)
-            await ScanAsync(force: false);
-    }
-
-    private Task<UpdateCheck> GetUpdateCheckTask(
-        bool force,
-        IReadOnlyList<DriverComponent> components)
-    {
-        lock (UpdateCheckLock)
-        {
-            if (!force && _firstUpdateCheckTask is not null)
-                return _firstUpdateCheckTask;
-            _firstUpdateCheckTask = RunUpdateCheckAsync(components);
-            return _firstUpdateCheckTask;
-        }
-    }
-
-    private async Task<UpdateCheck> RunUpdateCheckAsync(IReadOnlyList<DriverComponent> components)
-    {
-        var driverTask = Task.Run(() => _service.CheckAsync(components));
-        var applicationTask = Task.Run(() => _applicationUpdateService.CheckAsync());
-        ApplicationUpdateCheck? application = null;
-        try { application = await applicationTask; }
-        catch (Exception exception) { AppLog.Error("Application update check failed", exception); }
-        // Сорвавшаяся проверка ничего не говорит о наличии обновления, поэтому
-        // точку на значке трея гасит или зажигает только удавшаяся.
-        if (application is not null)
-            ApplicationUpdateWatcher.Publish(application.Update);
-        return new UpdateCheck(await driverTask, application);
-    }
-
-    private async Task LoadInitialListAsync()
-    {
-        var initialTask = Interlocked.Exchange(ref _initialComponentsTask, null);
-        try
-        {
-            _components = initialTask is null
-                ? await _service.BuildDeviceListAsync()
-                : await initialTask;
-        }
-        catch (Exception exception)
-        {
-            AppLog.Error("Initial driver device inventory failed; retrying", exception);
-            _components = await _service.BuildDeviceListAsync();
-        }
-        RenderRows(_components, [], null);
-        SetCheckingLabel();
-    }
-
-    private void SetCheckingLabel()
-    {
-        _updatesLabel.Text = L.T("Проверка…", "Checking…", "正在检查…");
-        _updatesLabel.ForeColor = _eco;
     }
 
     private async Task LoadSerialNumberAsync()
     {
         try
         {
-            var serialNumber = await Task.Run(ReadSerialNumber);
+            var serialNumber = await Task.Run(_queries.Serial, _lifetime.Token);
             if (!IsDisposed)
                 _serialNumber.Text = serialNumber;
         }
@@ -563,15 +546,13 @@ internal sealed class DriverManagerForm : Form
                          .OrderBy(Category).ThenBy(c => c.DisplayName))
                 AddRow(_driversTable, component, updatesById.GetValueOrDefault(component.Id));
             Text = $"{L.T("BIOS и обновления драйверов", "BIOS and Driver Updates", "BIOS 和驱动程序更新")}: {ReadModel()} {bios?.CurrentVersion}";
-            _initialListRendered = true;
-            FitWindowToRows();
+            if (!_fitted)
+            {
+                FitWindowToRows();
+                _fitted = true;
+            }
         }
         finally { ResumeLayout(true); }
-
-        // Запуск откладывается до конца раскладки: иначе полоса загрузки
-        // появилась бы в окне, которое ещё подбирает себе высоту.
-        if (_requestedApplicationUpdate is not null && IsHandleCreated)
-            BeginInvoke(StartRequestedApplicationUpdate);
     }
 
     private void AddRow(TableLayoutPanel table, DriverComponent component, DriverUpdate? update)
@@ -594,10 +575,10 @@ internal sealed class DriverManagerForm : Form
             TextAlign = ContentAlignment.MiddleLeft,
             Padding = new Padding(2, 3, 3, 2),
             Font = LinkFont,
-            LinkColor = component.CurrentVersion == "0"
+            LinkColor = update == null || component.CurrentVersion == "0"
                 ? _muted
                 : update?.IsUpdate == true ? _turbo : _eco,
-            ActiveLinkColor = component.CurrentVersion == "0"
+            ActiveLinkColor = update == null || component.CurrentVersion == "0"
                 ? _muted
                 : update?.IsUpdate == true ? _turbo : _eco,
             Cursor = update is null ? Cursors.Default : Cursors.Hand,
@@ -625,13 +606,17 @@ internal sealed class DriverManagerForm : Form
     /// </summary>
     internal void RequestApplicationUpdate(ApplicationUpdate update)
     {
+        if (_applicationVersion is { Enabled: false })
+            return;
         _requestedApplicationUpdate = update;
-        if (_applicationVersion is not null)
+        if (!_busy && _applicationVersion is not null)
             StartRequestedApplicationUpdate();
     }
 
     private void StartRequestedApplicationUpdate()
     {
+        if (_busy || _applicationVersion is null)
+            return;
         var update = _requestedApplicationUpdate;
         _requestedApplicationUpdate = null;
         // Отключённая ссылка означает, что загрузка уже идёт.
@@ -658,8 +643,8 @@ internal sealed class DriverManagerForm : Form
             TextAlign = ContentAlignment.MiddleLeft,
             Padding = new Padding(2, 3, 3, 2),
             Font = LinkFont,
-            LinkColor = update is null ? _eco : _turbo,
-            ActiveLinkColor = update is null ? _eco : _turbo,
+            LinkColor = check == null ? _muted : update is null ? _eco : _turbo,
+            ActiveLinkColor = check == null ? _muted : update is null ? _eco : _turbo,
             Cursor = update is null ? Cursors.Default : Cursors.Hand,
             LinkBehavior = update is null ? LinkBehavior.NeverUnderline : LinkBehavior.AlwaysUnderline
         };
@@ -705,7 +690,7 @@ internal sealed class DriverManagerForm : Form
             var displayedVersion = applicationUpdate?.Version ?? applicationCheck?.LatestVersion
                 ?? _applicationUpdateService.CurrentVersion;
             _applicationVersion.Text = displayedVersion.ToString(3);
-            _applicationVersion.LinkColor = applicationUpdate is null ? _eco : _turbo;
+            _applicationVersion.LinkColor = applicationCheck == null ? _muted : applicationUpdate is null ? _eco : _turbo;
             _applicationVersion.ActiveLinkColor = _applicationVersion.LinkColor;
             _applicationVersion.Cursor = applicationUpdate is null ? Cursors.Default : Cursors.Hand;
             _applicationVersion.LinkBehavior = applicationUpdate is null
@@ -725,83 +710,66 @@ internal sealed class DriverManagerForm : Form
         }
     }
 
-    private async Task DownloadApplicationUpdateAsync(ApplicationUpdate update, LinkLabel link)
+    private Task DownloadApplicationUpdateAsync(ApplicationUpdate update, LinkLabel link) =>
+        DownloadAsync(link, L.T("Установка…", "Installing…", "正在安装…"),
+            (progress, token) => _applicationUpdateService.DownloadAndRestartAsync(update, progress, token));
+
+    private Task DownloadDriverAsync(DriverUpdate update, LinkLabel link) =>
+        DownloadAsync(link, L.T("Проверка файла…", "Verifying file…", "正在验证文件…"),
+            (progress, token) => _service.DownloadAsync(update, progress, token));
+
+    private async Task DownloadAsync(LinkLabel link, string finalStep,
+        Func<IProgress<int>, CancellationToken, Task> download)
     {
+        if (_busy || IsDisposed || link.IsDisposed)
+            return;
+        SetBusy(true);
         var versionText = link.Text;
         link.Enabled = false;
-        link.Text = L.T("Загрузка... 0%", "Downloading... 0%", "正在下载... 0%");
+        link.Text = L.T("Загрузка… 0%", "Downloading… 0%", "正在下载… 0%");
         _progress.Style = ProgressBarStyle.Continuous;
         _progress.Value = 0;
-        _progress.Visible = true;
+        var active = true;
         try
         {
-            await _applicationUpdateService.DownloadAndRestartAsync(update, new Progress<int>(percent =>
+            await download(new Progress<int>(percent =>
             {
-                percent = Math.Clamp(percent, _progress.Minimum, _progress.Maximum);
-                _progress.Value = percent;
+                if (!active || IsDisposed || link.IsDisposed)
+                    return;
+                _progress.Value = Math.Clamp(percent, 0, 100);
                 link.Text = percent < 100
-                    ? L.T($"Загрузка... {percent}%", $"Downloading... {percent}%", $"正在下载... {percent}%")
-                    : L.T("Установка...", "Installing...", "正在安装...");
-            }));
+                    ? L.T($"Загрузка… {percent}%", $"Downloading… {percent}%", $"正在下载… {percent}%")
+                    : finalStep;
+            }), _lifetime.Token);
         }
-        catch (OperationCanceledException) { }
-        catch (Exception exception)
+        catch (OperationCanceledException) when (IsDisposed || _lifetime.IsCancellationRequested) { }
+        catch (OperationCanceledException ex) when (ex.InnerException is not TimeoutException) { }
+        catch (Exception ex)
         {
-            AppLog.Error("Application update download failed", exception);
+            AppLog.Error("Update download failed", ex);
             if (!IsDisposed)
-                MessageBox.Show(this, exception.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Error);
+                MessageBox.Show(this, ex.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
         finally
         {
-            // После удачного обновления форма уже закрывается вместе с приложением.
+            active = false;
             if (!IsDisposed)
             {
-                _progress.Visible = false;
                 _progress.Style = ProgressBarStyle.Marquee;
                 link.Text = versionText;
                 link.Enabled = true;
+                SetBusy(false);
             }
-        }
-    }
-
-    private async Task DownloadDriverAsync(DriverUpdate update, LinkLabel link)
-    {
-        var versionText = link.Text;
-        link.Enabled = false;
-        link.Text = L.T("Загрузка... 0%", "Downloading... 0%", "正在下载... 0%");
-        _progress.Style = ProgressBarStyle.Continuous;
-        _progress.Value = 0;
-        _progress.Visible = true;
-        try
-        {
-            await _service.DownloadAsync(update, new Progress<int>(percent =>
-            {
-                percent = Math.Clamp(percent, _progress.Minimum, _progress.Maximum);
-                _progress.Value = percent;
-                link.Text = percent < 100
-                    ? L.T($"Загрузка... {percent}%", $"Downloading... {percent}%", $"正在下载... {percent}%")
-                    : L.T("Проверка файла...", "Verifying file...", "正在验证文件...");
-            }));
-        }
-        catch (OperationCanceledException) { }
-        catch (Exception exception)
-        {
-            AppLog.Error("Driver download failed", exception);
-            MessageBox.Show(this, exception.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Error);
-        }
-        finally
-        {
-            _progress.Visible = false;
-            _progress.Style = ProgressBarStyle.Marquee;
-            link.Text = versionText;
-            link.Enabled = true;
         }
     }
 
     private void SetBusy(bool busy)
     {
-        _refreshButton.Enabled = !busy;
+        _busy = busy;
+        _refreshButton.Enabled = _importButton.Enabled = _exportButton.Enabled = !busy;
         _progress.Visible = busy;
+        if (!busy && _requestedApplicationUpdate != null && IsHandleCreated)
+            BeginInvoke(StartRequestedApplicationUpdate);
     }
 
     private void DrawTitleIcon(Graphics graphics, Rectangle bounds, bool bios)
@@ -889,11 +857,11 @@ internal sealed class DriverManagerForm : Form
     {
         var desiredClientHeight = _biosTable.PreferredSize.Height + _driversTable.PreferredSize.Height
             + 60 + DriversTitleHeight + _legend.Height + _progress.Height + 34;
-        ClientSize = new Size(1260, Math.Max(680, desiredClientHeight));
         var area = Screen.FromControl(this).WorkingArea;
-        Location = new Point(
-            area.Left + (area.Width - Width) / 2,
-            area.Top + (area.Height - Height) / 2);
+        var chrome = Height - ClientSize.Height;
+        MinimumSize = new Size(Math.Min(MinimumSize.Width, area.Width), Math.Min(MinimumSize.Height, area.Height));
+        Size = new Size(Math.Min(Width, area.Width), Math.Min(Math.Max(680, desiredClientHeight) + chrome, area.Height));
+        Location = new Point(area.Left + (area.Width - Width) / 2, area.Top + (area.Height - Height) / 2);
     }
 
     private static void ClearTable(TableLayoutPanel table)

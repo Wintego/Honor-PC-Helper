@@ -18,10 +18,15 @@ internal static partial class Program
             var folder = args.FirstOrDefault() is { } path && !path.StartsWith("--") ? path : null;
             if (folder != null)
                 Directory.CreateDirectory(folder);
-            foreach (var dark in new[] { true, false })
-                Exercise(dark, 96, folder);
-            Exercise(true, 144, folder);
-            ExerciseFirstLaunch(folder);
+            if (!args.Contains("--drivers"))
+            {
+                foreach (var dark in new[] { true, false })
+                    Exercise(dark, 96, folder);
+                Exercise(true, 144, folder);
+                ExerciseFirstLaunch(folder);
+            }
+            ExerciseDrivers(folder);
+            Task.Run(ExerciseFileSave).GetAwaiter().GetResult();
             Console.WriteLine("Windows UI smoke passed.");
             return 0;
         }

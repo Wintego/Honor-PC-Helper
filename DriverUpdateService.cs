@@ -242,11 +242,6 @@ internal sealed partial class DriverUpdateService
         IProgress<int>? progress = null,
         CancellationToken cancellationToken = default)
     {
-        var safeVersion = SafeFileName(update.Version);
-        var packageDirectory = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "HonorPCHelper", "DriverUpdates", $"{update.Component.Id}_{safeVersion}");
-
         var downloadUrl = GetDownloadUrl(update.DownloadBaseUrl);
         var originalPackageName = GetOriginalPackageName(downloadUrl)
             ?? SafeFileName(update.PackageTitle ?? update.Component.DisplayName);
@@ -269,12 +264,41 @@ internal sealed partial class DriverUpdateService
         if (dialog.ShowDialog() != DialogResult.OK)
             throw new OperationCanceledException(cancellationToken);
 
+        cancellationToken.ThrowIfCancellationRequested();
+        var packageDirectory = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "HonorPCHelper", "DriverUpdates", Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(packageDirectory);
-        var packagePath = Path.Combine(packageDirectory, "package" + extension);
-        var extractDirectory = Path.Combine(packageDirectory, "package");
-        if (Directory.Exists(extractDirectory))
-            Directory.Delete(extractDirectory, recursive: true);
+        try
+        {
+            var packagePath = Path.Combine(packageDirectory, "package" + extension);
+            var extractDirectory = Path.Combine(packageDirectory, "package");
+            var fileToSave = await Task.Run(() => FetchAndVerifyAsync(update, downloadUrl,
+                packagePath, extractDirectory, progress, cancellationToken), cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+            var destinationPath = Path.ChangeExtension(dialog.FileName, Path.GetExtension(fileToSave));
+            if (!destinationPath.Equals(dialog.FileName, StringComparison.OrdinalIgnoreCase)
+                && File.Exists(destinationPath)
+                && MessageBox.Show(
+                    L.T($"Файл {Path.GetFileName(destinationPath)} уже существует. Заменить его?",
+                        $"The file {Path.GetFileName(destinationPath)} already exists. Replace it?",
+                        $"文件 {Path.GetFileName(destinationPath)} 已存在。是否替换？"),
+                    dialog.Title, MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes)
+                throw new OperationCanceledException(cancellationToken);
+            await SaveVerifiedFileAsync(fileToSave, destinationPath, cancellationToken);
+            AppLog.Info($"Saved verified driver package to {destinationPath}");
+        }
+        finally
+        {
+            try { Directory.Delete(packageDirectory, recursive: true); }
+            catch (IOException ex) { AppLog.Error("Could not clean driver staging folder", ex); }
+            catch (UnauthorizedAccessException ex) { AppLog.Error("Could not clean driver staging folder", ex); }
+        }
+    }
 
+    private static async Task<string> FetchAndVerifyAsync(DriverUpdate update, Uri downloadUrl,
+        string packagePath, string extractDirectory, IProgress<int>? progress, CancellationToken cancellationToken)
+    {
         AppLog.Info($"Downloading driver {update.Component.Name} {update.Version} from {downloadUrl.Host}");
         using (var response = await Http.GetAsync(
                    downloadUrl, HttpCompletionOption.ResponseHeadersRead, cancellationToken))
@@ -316,17 +340,16 @@ internal sealed partial class DriverUpdateService
         if (IsZipPackage(packagePath))
         {
             Directory.CreateDirectory(extractDirectory);
-            ExtractSafely(packagePath, extractDirectory);
-            ExtractNestedArchivesSafely(extractDirectory);
+            ExtractSafely(packagePath, extractDirectory, cancellationToken);
+            ExtractNestedArchivesSafely(extractDirectory, cancellationToken);
             var installer = Directory.GetFiles(extractDirectory, "*.exe", SearchOption.AllDirectories)
                 .OrderByDescending(path => new FileInfo(path).Length)
                 .FirstOrDefault();
             if (installer is not null)
                 fileToSave = installer;
         }
-        var fromOfficialSupport = downloadUrl.Host.EndsWith("service.hihonor.com", StringComparison.OrdinalIgnoreCase)
-            || downloadUrl.Host.EndsWith("honor.com", StringComparison.OrdinalIgnoreCase)
-            || downloadUrl.Host.EndsWith("hihonorcloud.com", StringComparison.OrdinalIgnoreCase);
+        cancellationToken.ThrowIfCancellationRequested();
+        var fromOfficialSupport = IsOfficialHost(downloadUrl.Host);
         if (Path.GetExtension(fileToSave).Equals(".exe", StringComparison.OrdinalIgnoreCase))
             VerifyInstallerSignature(fileToSave, requireHonorPublisher: !fromOfficialSupport);
         else if (!fromOfficialSupport && string.IsNullOrWhiteSpace(update.Sha256))
@@ -335,17 +358,24 @@ internal sealed partial class DriverUpdateService
                 "The driver package integrity could not be verified.",
                 "无法验证驱动程序包的完整性。"));
 
-        var destinationPath = Path.ChangeExtension(dialog.FileName, Path.GetExtension(fileToSave));
-        if (!destinationPath.Equals(dialog.FileName, StringComparison.OrdinalIgnoreCase)
-            && File.Exists(destinationPath)
-            && MessageBox.Show(
-                L.T($"Файл {Path.GetFileName(destinationPath)} уже существует. Заменить его?",
-                    $"The file {Path.GetFileName(destinationPath)} already exists. Replace it?",
-                    $"文件 {Path.GetFileName(destinationPath)} 已存在。是否替换？"),
-                dialog.Title, MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes)
-            throw new OperationCanceledException(cancellationToken);
-        File.Copy(fileToSave, destinationPath, overwrite: true);
-        AppLog.Info($"Saved verified driver package to {destinationPath}");
+        return fileToSave;
+    }
+
+    internal static async Task SaveVerifiedFileAsync(string sourcePath, string destinationPath, CancellationToken token)
+    {
+        // Copy across volumes into a temporary sibling so a failed transfer
+        // leaves an existing user-selected installer untouched.
+        var temporary = Path.Combine(Path.GetDirectoryName(destinationPath)!, Path.GetRandomFileName());
+        await using var source = File.OpenRead(sourcePath);
+        var destination = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None, 81920, true);
+        try
+        {
+            await using (destination)
+                await source.CopyToAsync(destination, token);
+            token.ThrowIfCancellationRequested();
+            File.Move(temporary, destinationPath, overwrite: true);
+        }
+        finally { File.Delete(temporary); }
     }
 
     private static bool IsZipPackage(string path)
@@ -1124,22 +1154,29 @@ internal sealed partial class DriverUpdateService
             identifiers.Add(value.Trim());
     }
 
+    internal static bool IsOfficialHost(string host) =>
+        IsDomain(host, "service.hihonor.com") || IsDomain(host, "honor.com") || IsDomain(host, "hihonorcloud.com");
+
+    private static bool IsDomain(string host, string domain) =>
+        host.Equals(domain, StringComparison.OrdinalIgnoreCase) || host.EndsWith("." + domain, StringComparison.OrdinalIgnoreCase);
+
     internal static Uri GetDownloadUrl(string baseUrl)
     {
         var builder = new UriBuilder(baseUrl) { Scheme = Uri.UriSchemeHttps, Port = -1 };
         var extension = Path.GetExtension(builder.Path);
         if (string.IsNullOrWhiteSpace(extension)
-            && builder.Host.EndsWith("hihonorcloud.com", StringComparison.OrdinalIgnoreCase))
+            && IsDomain(builder.Host, "hihonorcloud.com"))
             builder.Path = builder.Path.TrimEnd('/') + "/full/update.zip";
         return builder.Uri;
     }
 
-    private static void ExtractSafely(string archivePath, string destinationDirectory)
+    private static void ExtractSafely(string archivePath, string destinationDirectory, CancellationToken token)
     {
         var destinationRoot = Path.GetFullPath(destinationDirectory) + Path.DirectorySeparatorChar;
         using var archive = ZipFile.OpenRead(archivePath);
         foreach (var entry in archive.Entries)
         {
+            token.ThrowIfCancellationRequested();
             var destinationPath = Path.GetFullPath(Path.Combine(destinationDirectory, entry.FullName));
             if (!destinationPath.StartsWith(destinationRoot, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidDataException("The driver package contains an unsafe path.");
@@ -1153,7 +1190,7 @@ internal sealed partial class DriverUpdateService
         }
     }
 
-    private static void ExtractNestedArchivesSafely(string rootDirectory)
+    private static void ExtractNestedArchivesSafely(string rootDirectory, CancellationToken token)
     {
         var extracted = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         for (var depth = 0; depth < 4; depth++)
@@ -1168,7 +1205,7 @@ internal sealed partial class DriverUpdateService
                 var destination = Path.Combine(Path.GetDirectoryName(archive)!,
                     Path.GetFileNameWithoutExtension(archive));
                 Directory.CreateDirectory(destination);
-                ExtractSafely(archive, destination);
+                ExtractSafely(archive, destination, token);
             }
         }
     }

@@ -54,12 +54,6 @@ internal sealed partial class HelperApplicationContext : ApplicationContext, ICe
     // драйвера по восстановлению вывода, поэтому частота проверяется позже.
     private const int StartupRefreshRateDelayMilliseconds = 15_000;
     private const int ResumeRefreshRateDelayMilliseconds = 3_000;
-    // Перечень драйверов (Win32_PnPSignedDriver) - самый тяжёлый запрос WMI
-    // приложения. Сразу после входа в систему он соперничал бы с автозагрузкой,
-    // поэтому собирается с задержкой - или сразу, если окно драйверов
-    // открыли раньше.
-    private static readonly TimeSpan DriverInventoryDelay = TimeSpan.FromMinutes(1);
-    private readonly Lazy<Task<IReadOnlyList<DriverComponent>>> _driverComponents = new(StartDriverInventory);
 
     internal HelperApplicationContext()
     {
@@ -139,21 +133,7 @@ internal sealed partial class HelperApplicationContext : ApplicationContext, ICe
             _window.Handle, NativeMethods.GuidConsoleDisplayState, NativeMethods.DeviceNotifyWindowHandle);
 
         _backlightSchedule.Start();
-        _ = Task.Delay(DriverInventoryDelay).ContinueWith(
-            _ => _disposed ? null : _driverComponents.Value,
-            TaskScheduler.Default);
         _ = Task.Run(StartHardwareServices);
-    }
-
-    private static Task<IReadOnlyList<DriverComponent>> StartDriverInventory()
-    {
-        var task = new DriverUpdateService().BuildDeviceListAsync();
-        _ = task.ContinueWith(
-            completed => AppLog.Error("Background driver device inventory failed", completed.Exception!),
-            CancellationToken.None,
-            TaskContinuationOptions.OnlyOnFaulted,
-            TaskScheduler.Default);
-        return task;
     }
 
     /// <summary>
@@ -373,7 +353,7 @@ internal sealed partial class HelperApplicationContext : ApplicationContext, ICe
         var form = Application.OpenForms.OfType<DriverManagerForm>().FirstOrDefault();
         if (form is null || form.IsDisposed)
         {
-            form = new DriverManagerForm(_driverComponents.Value);
+            form = new DriverManagerForm();
             form.Show();
             form.Activate();
             form.BringToFront();
