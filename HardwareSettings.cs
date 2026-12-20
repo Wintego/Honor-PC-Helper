@@ -39,6 +39,8 @@ internal static class HardwareSettings
     private const string DiscreteGpuSnapshotValue = "DiscreteGpuSnapshot";
     private const string PendingHardwareCommandValue = "PendingHardwareCommand";
     private const string HardwareCommandResultValue = "HardwareCommandResult";
+    private const string PrivilegedTaskVersionValue = "PrivilegedTaskVersion";
+    private const string LidPowerOnValue = "LidPowerOn";
     private const string SensorSnapshotValue = "SensorSnapshot";
 
     // Обращения идут из UI-потока, фоновых задач и обработчика событий WMI,
@@ -88,6 +90,20 @@ internal static class HardwareSettings
     {
         get => ReadString(HardwareCommandResultValue);
         set => WriteString(HardwareCommandResultValue, value);
+    }
+
+    /// <summary>Включение при открытии крышки, как его прочитал опрос датчиков; null - не поддерживается.</summary>
+    internal static bool? LidPowerOn
+    {
+        get => ReadInt(LidPowerOnValue) is { } value ? value != 0 : null;
+        set => WriteInt(LidPowerOnValue, value.HasValue ? value.Value ? 1 : 0 : null);
+    }
+
+    /// <summary>Версия настроек, с которыми зарегистрирована фоновая задача.</summary>
+    internal static int PrivilegedTaskVersion
+    {
+        get => ReadInt(PrivilegedTaskVersionValue) ?? 0;
+        set => WriteInt(PrivilegedTaskVersionValue, value);
     }
 
     internal static bool BacklightScheduleEnabled

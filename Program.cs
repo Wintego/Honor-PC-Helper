@@ -39,12 +39,16 @@ internal static class Program
             "--read-sensors" => Interactive(AlsoRegister(ReadSensors), value),
             "--read-dgpu" => Interactive(AlsoRegister(ReadDiscreteGpu), value),
             "--set-dgpu" => Interactive(AlsoRegister(DiscreteGpuController.Switch), value),
+            "--set-lid-power-on" => Interactive(AlsoRegister(SetLidPowerOn), value),
+            "--set-touchscreen" => Interactive(AlsoRegister(SetTouchscreen), value),
 
             "--apply-battery-mode" => Silent(SetBatteryMode, value),
             "--apply-power-unlock" => Silent(SetPowerUnlock, value),
             "--apply-keyboard-backlight" => Silent(SetKeyboardBacklight, value),
             "--apply-keyboard-backlight-timeout" => Silent(SetKeyboardBacklightTimeout, value),
             "--apply-camera-off" => Silent(SetCameraOff, value),
+            "--apply-lid-power-on" => Silent(SetLidPowerOn, value),
+            "--apply-touchscreen" => Silent(SetTouchscreen, value),
 
             // Приходит и со значением (через фоновую задачу), и без него,
             // когда задача ещё не установлена и приложение поднимается через UAC.
@@ -98,10 +102,31 @@ internal static class Program
         if (!createdNew)
             return 0;
 
+        InstallExceptionLogging();
         Task.Run(ApplicationUpdateService.RemoveUpdateLeftovers);
         ApplicationConfiguration.Initialize();
         Application.Run(new HelperApplicationContext());
         return 0;
+    }
+
+    /// <summary>
+    /// Необработанные исключения попадают в журнал: без этого значок просто
+    /// исчезает из трея, и понять причину потом нечем. Ошибка в обработчике
+    /// окна не роняет приложение, а забытая задача не всплывает при сборке мусора.
+    /// </summary>
+    private static void InstallExceptionLogging()
+    {
+        Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+        Application.ThreadException += (_, eventArgs) =>
+            AppLog.Error("Unhandled UI thread exception", eventArgs.Exception);
+        AppDomain.CurrentDomain.UnhandledException += (_, eventArgs) =>
+            AppLog.Error("Unhandled exception, the app is terminating",
+                eventArgs.ExceptionObject as Exception ?? new Exception(eventArgs.ExceptionObject?.ToString()));
+        TaskScheduler.UnobservedTaskException += (_, eventArgs) =>
+        {
+            AppLog.Error("Unobserved task exception", eventArgs.Exception);
+            eventArgs.SetObserved();
+        };
     }
 
     /// <summary>
@@ -178,6 +203,24 @@ internal static class Program
         return true;
     }
 
+    private static bool SetLidPowerOn(string? value)
+    {
+        if (!bool.TryParse(value, out var enabled))
+            return false;
+
+        LidPowerOnController.SetEnabled(enabled);
+        return true;
+    }
+
+    private static bool SetTouchscreen(string? value)
+    {
+        if (!bool.TryParse(value, out var enabled))
+            return false;
+
+        TouchscreenController.SetEnabled(enabled);
+        return true;
+    }
+
     private static bool SetKeyboardBacklight(string? value)
     {
         if (!Enum.TryParse<KeyboardBacklightLevel>(value, true, out var level))
@@ -246,6 +289,7 @@ internal static class Program
     private static bool UninstallPrivilegedTasks(string? _)
     {
         PrivilegedHardware.RemoveRegistered();
+        TouchscreenController.Forget();
         return true;
     }
 }

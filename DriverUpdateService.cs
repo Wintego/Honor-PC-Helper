@@ -324,9 +324,9 @@ internal sealed partial class DriverUpdateService
             if (installer is not null)
                 fileToSave = installer;
         }
-        var fromOfficialSupport = downloadUrl.Host.EndsWith("service.hihonor.com", StringComparison.OrdinalIgnoreCase)
-            || downloadUrl.Host.EndsWith("honor.com", StringComparison.OrdinalIgnoreCase)
-            || downloadUrl.Host.EndsWith("hihonorcloud.com", StringComparison.OrdinalIgnoreCase);
+        var fromOfficialSupport = IsHostOrSubdomain(downloadUrl.Host, "service.hihonor.com")
+            || IsHostOrSubdomain(downloadUrl.Host, "honor.com")
+            || IsHostOrSubdomain(downloadUrl.Host, "hihonorcloud.com");
         if (Path.GetExtension(fileToSave).Equals(".exe", StringComparison.OrdinalIgnoreCase))
             VerifyInstallerSignature(fileToSave, requireHonorPublisher: !fromOfficialSupport);
         else if (!fromOfficialSupport && string.IsNullOrWhiteSpace(update.Sha256))
@@ -1129,10 +1129,18 @@ internal sealed partial class DriverUpdateService
         var builder = new UriBuilder(baseUrl) { Scheme = Uri.UriSchemeHttps, Port = -1 };
         var extension = Path.GetExtension(builder.Path);
         if (string.IsNullOrWhiteSpace(extension)
-            && builder.Host.EndsWith("hihonorcloud.com", StringComparison.OrdinalIgnoreCase))
+            && IsHostOrSubdomain(builder.Host, "hihonorcloud.com"))
             builder.Path = builder.Path.TrimEnd('/') + "/full/update.zip";
         return builder.Uri;
     }
+
+    /// <summary>
+    /// Сам домен или его поддомен. Простой EndsWith пропустил бы
+    /// и чужой домен вроде notahonor.com.
+    /// </summary>
+    internal static bool IsHostOrSubdomain(string host, string domain)
+        => host.Equals(domain, StringComparison.OrdinalIgnoreCase)
+            || host.EndsWith("." + domain, StringComparison.OrdinalIgnoreCase);
 
     private static void ExtractSafely(string archivePath, string destinationDirectory)
     {

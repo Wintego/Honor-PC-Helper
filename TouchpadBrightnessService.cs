@@ -5,6 +5,9 @@ internal sealed class TouchpadBrightnessService : IDisposable
     private const byte DirectionUp = 0x01;
     private const byte DirectionDown = 0x02;
     private const int RepeatSuppressMilliseconds = 150;
+    // Одно нажатие в углу даёт одно событие, но закрытие окна - не то действие,
+    // которое можно повторить из-за дребезга.
+    private const int ActionSuppressMilliseconds = 400;
     // Шаг запасного пути WmiSetBrightness: мельче прошивочных 10%,
     // чтобы движение по краю тачпада меняло яркость плавно.
     private const int BrightnessStepPercent = 3;
@@ -14,6 +17,7 @@ internal sealed class TouchpadBrightnessService : IDisposable
     private readonly Lock _lifecycleLock = new();
     private CancellationTokenSource _cancellation = new();
     private (byte Type, byte Direction, long Time) _lastGesture;
+    private (byte Type, long Time) _lastAction;
     private bool _disposed;
 
     internal TouchpadBrightnessService(Action<string> reportError)
@@ -23,9 +27,43 @@ internal sealed class TouchpadBrightnessService : IDisposable
 
     // Проверяет по интерфейсному пути устройства (WM_DEVICECHANGE), относится ли оно
     // к поддерживаемым тачпадам, чтобы не перезапускать читателей на чужие устройства.
+    // VID и PID в пути есть только у USB-тачпадов: I2C-тачпад виден как
+    // HID\TOPS010&COL07, поэтому сверяются и идентификаторы, найденные при запуске.
+    // Нужны и VID, и PID: у Goodix тот же VID бывает, например, у сканера отпечатков.
     internal static bool IsSupportedDevicePath(string devicePath)
-        => TouchpadVendorLink.SupportedDevices.Any(device =>
-            devicePath.Contains($"vid_{device.Vendor:x4}", StringComparison.OrdinalIgnoreCase));
+    {
+        if (DeviceIdFromPath(devicePath) is { } deviceId)
+        {
+            lock (KnownDeviceIds)
+            {
+                if (KnownDeviceIds.Contains(deviceId))
+                    return true;
+            }
+        }
+
+        return TouchpadVendorLink.SupportedDevices.Any(device =>
+            devicePath.Contains($"vid_{device.Vendor:x4}&pid_{device.Product:x4}", StringComparison.OrdinalIgnoreCase));
+    }
+
+    private static readonly HashSet<string> KnownDeviceIds = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Идентификатор устройства из пути \\?\hid#tops010&amp;col07#5&amp;...#{guid}:
+    /// сегмент после hid# без номера коллекции - tops010 или vid_27c6&amp;pid_0f9a.
+    /// </summary>
+    private static string? DeviceIdFromPath(string devicePath)
+    {
+        var start = devicePath.IndexOf("hid#", StringComparison.OrdinalIgnoreCase);
+        if (start < 0)
+            return null;
+        start += 4;
+        var end = devicePath.IndexOf('#', start);
+        if (end < 0)
+            return null;
+        var segment = devicePath[start..end];
+        var collection = segment.IndexOf("&col", StringComparison.OrdinalIgnoreCase);
+        return collection >= 0 ? segment[..collection] : segment;
+    }
 
     internal void Start()
     {
@@ -66,7 +104,15 @@ internal sealed class TouchpadBrightnessService : IDisposable
                 .ToArray();
 
             foreach (var device in candidates)
+            {
+                if (DeviceIdFromPath(device.Path) is { } deviceId)
+                {
+                    lock (KnownDeviceIds)
+                        KnownDeviceIds.Add(deviceId);
+                }
                 _ = ReadDevice(device, cancellation);
+            }
+
 
             return candidates.Length > 0;
         }
@@ -106,6 +152,8 @@ internal sealed class TouchpadBrightnessService : IDisposable
             while (!cancellation.IsCancellationRequested)
             {
                 var count = await stream.ReadAsync(buffer, cancellation);
+                if (count == 0)
+                    break;
                 if (count >= 3 && buffer[0] == TouchpadVendorLink.ReportId)
                     ProcessGesture(buffer[1], buffer[2]);
             }
@@ -124,8 +172,61 @@ internal sealed class TouchpadBrightnessService : IDisposable
         }
     }
 
+    /// <summary>
+    /// Жесты, действие которых выполняет helper: углы и свайп двумя пальцами.
+    /// true - репорт относился к ним, даже если жест выключен в меню.
+    /// </summary>
+    private bool TryProcessAction(byte type, byte value)
+    {
+        TouchpadEdgeGesture gesture;
+        Action action;
+        if (value == TouchpadVendorLink.CornerEventValue
+            && type is TouchpadVendorLink.TopLeftCornerEvent or TouchpadVendorLink.TopRightCornerEvent)
+        {
+            gesture = TouchpadEdgeGesture.WindowCorners;
+            action = type == TouchpadVendorLink.TopLeftCornerEvent
+                ? TouchpadWindowActions.MinimizeForeground
+                : TouchpadWindowActions.CloseForeground;
+        }
+        else if (type == TouchpadVendorLink.ControlCenterEvent && value == TouchpadVendorLink.ControlCenterEventValue)
+        {
+            gesture = TouchpadEdgeGesture.QuickSettings;
+            action = TouchpadWindowActions.OpenQuickSettings;
+        }
+        else
+        {
+            return false;
+        }
+
+        // Прошивка присылает событие, пока флаг в ней включён, - например,
+        // после PC Manager. Выключенный в меню жест молча пропускается.
+        if (!TouchpadGesturesController.IsEnabled(gesture))
+            return true;
+
+        lock (_actionLock)
+        {
+            var now = Environment.TickCount64;
+            if (_lastAction.Type == type && now - _lastAction.Time < ActionSuppressMilliseconds)
+                return true;
+            _lastAction = (type, now);
+        }
+
+        try
+        {
+            action();
+        }
+        catch (Exception exception)
+        {
+            AppLog.Error($"Touchpad gesture 0E {type:X2} {value:X2} failed", exception);
+        }
+        return true;
+    }
+
     private void ProcessGesture(byte type, byte direction)
     {
+        if (TryProcessAction(type, direction))
+            return;
+
         if (type != TouchpadVendorLink.GestureEventCommand
             || direction is not (DirectionUp or DirectionDown))
             return;

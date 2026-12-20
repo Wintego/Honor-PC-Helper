@@ -11,24 +11,25 @@ internal readonly record struct HardwareSensorSnapshot(
     int? ChargeEnd,
     int? Fan1TargetRpm,
     int? Fan2TargetRpm,
-    int? PerformanceMode)
+    int? PerformanceMode,
+    int? ChargerWatts)
 {
     internal bool IsFresh => DateTime.UtcNow - SampledAt < TimeSpan.FromSeconds(30);
 
     internal string Serialize(string requestId)
         => string.Join('|', requestId, SampledAt.Ticks, Fan1Rpm, Fan2Rpm, CpuTemperature,
             BatteryTemperature, KeyboardBacklightMode, ChargeStart, ChargeEnd,
-            Fan1TargetRpm, Fan2TargetRpm, PerformanceMode);
+            Fan1TargetRpm, Fan2TargetRpm, PerformanceMode, ChargerWatts);
 
     internal static bool TryParse(string? value, out HardwareSensorSnapshot snapshot)
     {
         snapshot = default;
         var parts = value?.Split('|');
-        // Девять полей пишут прежние версии: фоновая задача может ещё указывать на старый файл.
-        if (parts is not { Length: 9 or 12 } || !long.TryParse(parts[1], out var ticks))
+        // Девять и двенадцать полей пишут прежние версии: фоновая задача может ещё указывать на старый файл.
+        if (parts is not { Length: 9 or 12 or 13 } || !long.TryParse(parts[1], out var ticks))
             return false;
 
-        var extended = parts.Length == 12;
+        var extended = parts.Length >= 12;
         snapshot = new HardwareSensorSnapshot(
             new DateTime(ticks, DateTimeKind.Utc),
             ParseNullable(parts[2]), ParseNullable(parts[3]), ParseNullable(parts[4]),
@@ -36,7 +37,8 @@ internal readonly record struct HardwareSensorSnapshot(
             ParseNullable(parts[8]),
             extended ? ParseNullable(parts[9]) : null,
             extended ? ParseNullable(parts[10]) : null,
-            extended ? ParseNullable(parts[11]) : null);
+            extended ? ParseNullable(parts[11]) : null,
+            parts.Length >= 13 ? ParseNullable(parts[12]) : null);
         return true;
     }
 
@@ -76,7 +78,7 @@ internal static class HardwareSensorController
             DateTime.UtcNow, fan1, fan2,
             ReadCpuTemperature(session), ReadTemperature(session, 0x0E),
             backlightMode, chargeStart, chargeEnd,
-            fan1Target, fan2Target, performanceMode);
+            fan1Target, fan2Target, performanceMode, ReadChargerWatts(session));
         HardwareSettings.SensorSnapshot = snapshot.Serialize(requestId);
 
         // Режим мог смениться в обход приложения: из PC Manager или до его запуска.
@@ -98,6 +100,54 @@ internal static class HardwareSensorController
         HardwareSettings.BatteryProtection =
             BatteryProtectionController.FromThresholds(chargeStart, chargeEnd)
             ?? HardwareSettings.BatteryProtection;
+
+        // Опрос датчиков - единственное место, где приложение узнаёт,
+        // поддерживает ли прошивка включение при открытии крышки.
+        try
+        {
+            HardwareSettings.LidPowerOn = LidPowerOnController.Read(session, logFailure: false);
+        }
+        catch (Exception exception)
+        {
+            // Сбой связи, а не отказ прошивки: прежнее значение остаётся.
+            AppLog.Error("Could not read power-on-lid-open state", exception);
+        }
+    }
+
+    // GCVA (02 09) отдаёт параметры контракта с зарядным устройством словом
+    // в байтах 2-3: аргумент 0x00 - напряжение в мВ, 0x10 - ток в мА. 0x01 и 0x11,
+    // по-видимому, второй порт. На батарее все четыре нулевые. Снято с ZQC-P:
+    // 20000 мВ и 5000 мА у зарядника на 100 Вт.
+    private const ulong ChargerContractGetCommand = 0x00000902;
+
+    private static int? ReadChargerWatts(HonorWmiSession session)
+    {
+        var best = 0L;
+        foreach (byte port in new byte[] { 0x00, 0x01 })
+        {
+            try
+            {
+                var millivolts = ReadWord(session, ChargerContractGetCommand | ((ulong)port << 16));
+                var milliamps = ReadWord(session, ChargerContractGetCommand | ((ulong)(port | 0x10) << 16));
+                best = Math.Max(best, (long)millivolts * milliamps);
+            }
+            catch (HonorWmiCommandException)
+            {
+                // Второго порта у модели может не быть: первый от этого не пропадает.
+            }
+            catch (Exception exception)
+            {
+                AppLog.Error($"Could not read charger contract, port {port}", exception);
+            }
+        }
+        var watts = (int)Math.Round(best / 1_000_000.0);
+        return watts is > 0 and <= 400 ? watts : null;
+    }
+
+    private static int ReadWord(HonorWmiSession session, ulong command)
+    {
+        var output = session.Call(command, logFailure: false);
+        return output.Length >= 4 ? output[2] | (output[3] << 8) : 0;
     }
 
     // Ответ 02 08: байты 1-2 - фактические обороты, 3-4 - целевые, на которые выводит прошивка.

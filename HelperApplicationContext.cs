@@ -296,13 +296,14 @@ internal sealed class HelperApplicationContext : ApplicationContext
         }
 
         var displaySub = menu.AddSubMenu(
-            L.T("Частота обновления", "Refresh rate", "刷新率"),
-            L.T("Частота экрана при работе от батареи и от сети.",
-                "Display refresh rate on battery and on AC power.",
-                "电池供电与接通电源时的屏幕刷新率。"));
-        RefreshRateMenu.Build(displaySub, () => _ = _refreshRate.ApplyAsync("menu"));
+            L.T("Экран", "Display", "屏幕"),
+            L.T("Сенсорный ввод и частота обновления встроенного экрана.",
+                "Touch input and refresh rate of the built-in display.",
+                "内置屏幕的触控输入和刷新率。"));
+        DisplayMenu.Build(displaySub, () => _ = _refreshRate.ApplyAsync("menu"));
 
         DiscreteGpuMenu.Build(menu, _discreteGpu);
+        LidPowerOnMenu.Build(menu);
 
         if (ApplicationUpdateWatcher.Available is { } applicationUpdate)
         {
@@ -461,7 +462,14 @@ internal sealed class HelperApplicationContext : ApplicationContext
 
     // On modern standby (S0) systems the classic Resume power event is unreliable;
     // the display turning back on is the dependable wake signal.
-    private void OnDisplayResume()
+    private void OnDisplayResume() => RestoreAfterWake("Display turned on");
+
+    /// <summary>
+    /// Общее восстановление после пробуждения. Его вызывают и включение экрана,
+    /// и классическое событие Resume, обычно оба подряд: порог не даёт двум
+    /// проходам идти параллельно и спорить за одну привилегированную задачу.
+    /// </summary>
+    private void RestoreAfterWake(string reason)
     {
         if (_disposed)
             return;
@@ -472,7 +480,7 @@ internal sealed class HelperApplicationContext : ApplicationContext
 
         Interlocked.Exchange(ref _lastResumeRestore, now);
         Interlocked.Exchange(ref _suppressBacklightEventsUntil, now + ResumeSettleMilliseconds);
-        AppLog.Info("Display turned on, restoring keyboard backlight");
+        AppLog.Info($"{reason}, restoring hardware state");
         _ = _backlightSchedule.RestoreAfterResumeAsync();
         _ = _batteryProtection.RestoreAfterResumeAsync();
         TouchpadHapticsController.Reapply();
@@ -838,10 +846,7 @@ internal sealed class HelperApplicationContext : ApplicationContext
             HardwareSettings.PowerUnlock = false;
             HardwareSettings.PerformanceModeActive = false;
             HandlePowerModeChanged(false);
-            Interlocked.Exchange(ref _suppressBacklightEventsUntil, Environment.TickCount64 + ResumeSettleMilliseconds);
-            _ = _backlightSchedule.RestoreAfterResumeAsync();
-            _ = _batteryProtection.RestoreAfterResumeAsync();
-            _ = Task.Run(_micMute.Sync);
+            RestoreAfterWake("Resumed from sleep");
         }
     }
 

@@ -82,6 +82,8 @@ internal static class DiagnosticsService
             }
             if (hardwareState.Fan1Rpm.HasValue || hardwareState.Fan2Rpm.HasValue)
                 AppendFans(text, hardwareState);
+            if (hardwareState.ChargerWatts.HasValue)
+                AppendCharger(text, hardwareState.ChargerWatts.Value);
         }
 
         if (text.Length > MaxTooltipLength)
@@ -124,6 +126,19 @@ internal static class DiagnosticsService
         text.Append('/');
         AppendFan(text, state.Fan2Rpm, null);
         text.Append(L.T(" об/мин", " RPM", " 转/分"));
+        if (text.Length > MaxTooltipLength)
+            text.Length = start;
+    }
+
+    /// <summary>
+    /// Мощность, согласованная с зарядным устройством. Строка последняя и
+    /// необязательная: если не влезает в подсказку целиком, её нет вовсе.
+    /// </summary>
+    private static void AppendCharger(System.Text.StringBuilder text, int watts)
+    {
+        var start = text.Length;
+        text.Append('\n').Append(L.T("Зарядка: ", "Charger: ", "充电器："))
+            .Append(watts).Append(L.T(" Вт", " W", " 瓦"));
         if (text.Length > MaxTooltipLength)
             text.Length = start;
     }

@@ -13,7 +13,7 @@ internal static class TouchpadMenu
 
         menu.AddSeparator();
 
-        menu.AddItem(L.T("Жесты на краях тачпада", "Touchpad edge gestures", "触控板边缘手势"), null, enabled: false);
+        menu.AddItem(L.T("Жесты", "Gestures", "手势"), null, enabled: false);
         TouchpadGesturesMenu.Build(menu);
     }
 }

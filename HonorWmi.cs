@@ -18,21 +18,39 @@ internal sealed class HonorWmiSession : IDisposable
     // WMI ничем не гарантирован. PC Manager обращается к HWMI_0.
     private const string PreferredInstance = "HWMI_0";
 
+    // Зависший провайдер WMI иначе держал бы вызов бессрочно, а вместе с ним
+    // и привилегированный экземпляр. Самые долгие команды - переключение
+    // видеокарты - укладываются в несколько секунд.
+    private static readonly TimeSpan CallTimeout = TimeSpan.FromSeconds(20);
+
     private ManagementObject? _instance;
 
-    /// <summary>Выбирает HWMI_0, а если его нет - первый найденный экземпляр.</summary>
+    /// <summary>
+    /// Выбирает HWMI_0, а если его нет - первый найденный экземпляр.
+    /// Невыбранные экземпляры освобождаются: это COM-объекты, а сессии
+    /// создаются на каждый опрос датчиков.
+    /// </summary>
     internal static ManagementObject? SelectInstance(IEnumerable<ManagementObject> instances)
     {
-        ManagementObject? first = null;
+        ManagementObject? chosen = null;
         foreach (var instance in instances)
         {
-            if (instance["InstanceName"] is string name
-                && name.EndsWith(PreferredInstance, StringComparison.OrdinalIgnoreCase))
-                return instance;
-            first ??= instance;
+            if (chosen is null || !IsPreferred(chosen) && IsPreferred(instance))
+            {
+                chosen?.Dispose();
+                chosen = instance;
+            }
+            else
+            {
+                instance.Dispose();
+            }
         }
-        return first;
+        return chosen;
     }
+
+    private static bool IsPreferred(ManagementObject instance)
+        => instance["InstanceName"] is string name
+            && name.EndsWith(PreferredInstance, StringComparison.OrdinalIgnoreCase);
 
     private ManagementObject GetInstance()
     {
@@ -43,7 +61,8 @@ internal sealed class HonorWmiSession : IDisposable
         scope.Options.EnablePrivileges = true;
         scope.Connect();
 
-        using var searcher = new ManagementObjectSearcher(scope, new ObjectQuery("SELECT * FROM OemWMIMethod"));
+        using var searcher = new ManagementObjectSearcher(scope, new ObjectQuery("SELECT * FROM OemWMIMethod"),
+            new System.Management.EnumerationOptions { Timeout = CallTimeout });
         using var instances = searcher.Get();
         return _instance = SelectInstance(instances.Cast<ManagementObject>())
             ?? throw new InvalidOperationException(L.T(
@@ -52,7 +71,11 @@ internal sealed class HonorWmiSession : IDisposable
                 "未找到 HONOR BIOS WMI 接口。"));
     }
 
-    internal byte[] Call(ulong command)
+    /// <param name="logFailure">
+    /// false для необязательных чтений при каждом опросе датчиков: на модели
+    /// без команды отказ иначе попадал бы в журнал при каждом наведении на значок.
+    /// </param>
+    internal byte[] Call(ulong command, bool logFailure = true)
     {
         Exception? lastError = null;
 
@@ -65,7 +88,8 @@ internal sealed class HonorWmiSession : IDisposable
                 var input = new byte[64];
                 BitConverter.GetBytes(command).CopyTo(input, 0);
                 parameters["u8Input"] = input;
-                using var result = instance.InvokeMethod("OemWMIfun", parameters, null);
+                using var result = instance.InvokeMethod("OemWMIfun", parameters,
+                    new InvokeMethodOptions { Timeout = CallTimeout });
                 var output = (byte[]?)result?["u8Output"]
                     ?? throw new InvalidOperationException(L.T(
                         "BIOS не вернул ответ.",
@@ -106,7 +130,8 @@ internal sealed class HonorWmiSession : IDisposable
             "Команда BIOS не выполнена.",
             "BIOS command was not executed.",
             "BIOS 命令未执行。"));
-        AppLog.Error($"HONOR WMI command 0x{command:X} failed", finalError);
+        if (logFailure)
+            AppLog.Error($"HONOR WMI command 0x{command:X} failed", finalError);
         throw finalError;
     }
 

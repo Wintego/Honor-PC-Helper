@@ -17,6 +17,20 @@ internal static class TouchpadGesturesMenu
                 "Swipe vertically along the right edge with one finger.",
                 "用一根手指沿右边缘垂直滑动。"),
             TouchpadEdgeGesture.Volume);
+
+        AddGesture(menu,
+            L.T("Быстрые настройки (два пальца справа)", "Quick settings (two fingers, right)", "快速设置（双指右侧）"),
+            L.T("Проведите двумя пальцами от правого края внутрь - откроется панель Win+A.",
+                "Swipe in from the right edge with two fingers to open the Win+A panel.",
+                "双指从右边缘向内滑动，打开 Win+A 面板。"),
+            TouchpadEdgeGesture.QuickSettings);
+
+        AddGesture(menu,
+            L.T("Свернуть и закрыть окно (верхние углы)", "Minimize and close (top corners)", "最小化和关闭窗口（顶部角落）"),
+            L.T("Нажатие в левом верхнем углу сворачивает активное окно, в правом - закрывает его, как кнопка ×.",
+                "A press in the top-left corner minimizes the active window, in the top-right corner closes it like the × button.",
+                "按压左上角最小化当前窗口，按压右上角像 × 按钮一样关闭窗口。"),
+            TouchpadEdgeGesture.WindowCorners);
     }
 
     private static void AddGesture(

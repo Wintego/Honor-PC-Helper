@@ -7,7 +7,13 @@ internal enum TouchpadEdgeGesture : byte
     Brightness = TouchpadVendorLink.EdgeBrightnessCommand,
 
     /// <summary>Регулировка громкости, правый край. Реестр PC Manager: EdgeGestureAdjusVolume.</summary>
-    Volume = TouchpadVendorLink.EdgeVolumeCommand
+    Volume = TouchpadVendorLink.EdgeVolumeCommand,
+
+    /// <summary>Свайп двумя пальцами от правого края: быстрые настройки Windows.</summary>
+    QuickSettings = TouchpadVendorLink.ControlCenterCommand,
+
+    /// <summary>Нажатие в верхних углах: левый сворачивает окно, правый закрывает.</summary>
+    WindowCorners = TouchpadVendorLink.WindowCornerCommand
 }
 
 /// <summary>
@@ -33,7 +39,10 @@ internal enum TouchpadEdgeGesture : byte
 internal static class TouchpadGesturesController
 {
     private static readonly TouchpadEdgeGesture[] All =
-        [TouchpadEdgeGesture.Brightness, TouchpadEdgeGesture.Volume];
+    [
+        TouchpadEdgeGesture.Brightness, TouchpadEdgeGesture.Volume,
+        TouchpadEdgeGesture.QuickSettings, TouchpadEdgeGesture.WindowCorners
+    ];
 
     /// <summary>
     /// Включает или выключает жест в прошивке тачпада. Бросает исключение,
@@ -42,8 +51,14 @@ internal static class TouchpadGesturesController
     internal static void SetEnabled(TouchpadEdgeGesture gesture, bool enabled)
         => TouchpadVendorLink.Send((byte)gesture, enabled ? (byte)1 : (byte)0);
 
+    /// <summary>
+    /// Жесты краёв в прошивке включены по умолчанию. Углы и свайп двумя пальцами
+    /// выполняет этот helper, и по умолчанию они выключены: случайное нажатие
+    /// в углу не должно закрывать окно.
+    /// </summary>
     internal static bool IsEnabled(TouchpadEdgeGesture gesture)
-        => HardwareSettings.GetTouchpadEdgeGesture(gesture) ?? true;
+        => HardwareSettings.GetTouchpadEdgeGesture(gesture)
+            ?? gesture is TouchpadEdgeGesture.Brightness or TouchpadEdgeGesture.Volume;
 
     internal static void Apply(TouchpadEdgeGesture gesture, bool enabled)
     {

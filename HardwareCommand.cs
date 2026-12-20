@@ -27,7 +27,12 @@ internal static class HardwareCommand
     {
         try
         {
-            if (await tryPrivilegedTask() || await RunElevatedAsync(argument, value, startFailedMessage))
+            // Без установленной задачи попытка уже сама поднимает приложение
+            // через UAC. Если та команда не прошла, привилегированный экземпляр
+            // сам показал ошибку, и второй запрос UAC лишь повторил бы её.
+            var taskInstalled = await Task.Run(PrivilegedHardware.AreTasksAvailable);
+            if (await tryPrivilegedTask()
+                || taskInstalled && await RunElevatedAsync(argument, value, startFailedMessage))
                 onApplied();
         }
         catch (Win32Exception exception) when (exception.NativeErrorCode == 1223)

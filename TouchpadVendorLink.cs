@@ -23,6 +23,13 @@ namespace HonorPCHelper;
 /// | 0x09 | Центр управления, правый край  | 0 / 1                              |
 /// | 0x0A | закрыть/свернуть окно          | 0 / 1                              |
 ///
+/// 0x09 и 0x0A, как и 0x07, лишь открывают источник событий: действие выполняет
+/// PC Manager, а без него - этот helper. Входящие репорты сняты на ZQC-P:
+/// нажатие в левом верхнем углу - 0E 08 00, в правом - 0E 09 00, свайп двумя
+/// пальцами от правого края - 0E 0A 03. Входящие номера пересекаются с исходящими
+/// подкомандами, но различаются направлением репорта. Стук костяшкой (0x0B
+/// у других моделей) тачпад ZQC-P не присылает.
+///
 /// PC Manager дублирует состояние в HKCU\SOFTWARE\PCManager\TouchPadSetting,
 /// но реестр там - только хранилище: реально настройку применяет этот репорт.
 /// </summary>
@@ -34,6 +41,15 @@ internal static class TouchpadVendorLink
     internal const byte GestureEventCommand = 0x03;
     internal const byte EdgeBrightnessCommand = 0x07;
     internal const byte EdgeVolumeCommand = 0x08;
+    internal const byte ControlCenterCommand = 0x09;
+    internal const byte WindowCornerCommand = 0x0A;
+
+    // Входящие события жестов, см. описание класса.
+    internal const byte TopLeftCornerEvent = 0x08;
+    internal const byte TopRightCornerEvent = 0x09;
+    internal const byte CornerEventValue = 0x00;
+    internal const byte ControlCenterEvent = 0x0A;
+    internal const byte ControlCenterEventValue = 0x03;
 
     private const int DefaultReportLength = 9;
     private const ushort VendorUsagePage = 0xFF00;

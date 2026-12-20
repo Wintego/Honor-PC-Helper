@@ -36,10 +36,18 @@ internal static class PrivilegedHardware
     private const string TaskName = "Honor PC Helper Privileged Hardware";
     private const char CommandSeparator = '\u001F';
     private const string BacklightStateArgument = "--apply-keyboard-backlight-state";
-    private const int PickupTimeoutMilliseconds = 10_000;
-    // Задача ограничена минутой; самая долгая команда - отключение
-    // ограничения заряда с секундной паузой - укладывается с запасом.
+    // Первый запуск задачи после пробуждения занимает до десяти секунд.
+    private const int PickupTimeoutMilliseconds = 15_000;
+    // Самая долгая команда - отключение ограничения заряда с секундной
+    // паузой - укладывается с большим запасом.
     private const int ResultTimeoutMilliseconds = 30_000;
+    private const string TaskExecutionTimeLimit = "PT5M";
+    // TASK_INSTANCES_QUEUE. По умолчанию планировщик молча отбрасывает запуск,
+    // пока предыдущий экземпляр ещё завершается, и команда пропадает.
+    private const int TaskMultipleInstances = 1;
+    // Растёт при каждом изменении настроек задачи: уже установленную задачу
+    // перерегистрирует её же привилегированный экземпляр, без нового UAC.
+    private const int TaskVersion = 2;
     private static readonly object RunLock = new();
 
     // Человек закрыл запрос UAC. Фоновые действия больше не спрашивают
@@ -71,13 +79,15 @@ internal static class PrivilegedHardware
             definition.Settings.AllowDemandStart = true;
             definition.Settings.DisallowStartIfOnBatteries = false;
             definition.Settings.StopIfGoingOnBatteries = false;
-            definition.Settings.ExecutionTimeLimit = "PT1M";
+            definition.Settings.ExecutionTimeLimit = TaskExecutionTimeLimit;
+            definition.Settings.MultipleInstances = TaskMultipleInstances;
 
             action = definition.Actions.Create(0);
             action.Path = GetExecutablePath();
             action.Arguments = "--run-pending-hardware-command";
             folder.RegisterTaskDefinition(TaskName, definition, 6, null, null, 3, null);
             _tasksVerified = true;
+            HardwareSettings.PrivilegedTaskVersion = TaskVersion;
         }
         finally
         {
@@ -164,6 +174,12 @@ internal static class PrivilegedHardware
 
     internal static Task<bool> TryRunBatteryTaskAsync(BatteryProtectionMode mode)
         => Task.Run(() => TryRunTask(Elevation.Interactive, "--apply-battery-mode", mode.ToString()));
+
+    internal static Task<bool> TryRunLidPowerOnTaskAsync(bool enabled)
+        => Task.Run(() => TryRunTask(Elevation.Interactive, "--apply-lid-power-on", enabled.ToString()));
+
+    internal static Task<bool> TryRunTouchscreenTaskAsync(bool enabled)
+        => Task.Run(() => TryRunTask(Elevation.Interactive, "--apply-touchscreen", enabled.ToString()));
 
     internal static Task<bool> TryRunPowerUnlockTaskAsync(bool enabled, Elevation elevation = Elevation.Interactive)
         => Task.Run(() => TryRunTask(elevation, "--apply-power-unlock", enabled.ToString()));
@@ -295,6 +311,28 @@ internal static class PrivilegedHardware
             HardwareSettings.HardwareCommandResult = string.Join(CommandSeparator, requestId, 1, exception.Message);
             return 1;
         }
+        finally
+        {
+            // Уже после итога: вызывающий не ждёт перерегистрации.
+            UpgradeRegistration();
+        }
+    }
+
+    /// <summary>Перерегистрирует задачу, установленную прежней версией приложения.</summary>
+    private static void UpgradeRegistration()
+    {
+        if (HardwareSettings.PrivilegedTaskVersion >= TaskVersion)
+            return;
+
+        try
+        {
+            EnsureRegistered();
+            AppLog.Info("Privileged hardware task re-registered with current settings");
+        }
+        catch (Exception exception)
+        {
+            AppLog.Error("Could not re-register privileged hardware task", exception);
+        }
     }
 
     /// <summary>Выполняет команду; false - команда или её значение не разобраны.</summary>
@@ -316,6 +354,12 @@ internal static class PrivilegedHardware
                 return true;
             case "--apply-power-unlock" when bool.TryParse(value, out var enabled):
                 new PowerUnlockController().SetEnabled(enabled);
+                return true;
+            case "--apply-lid-power-on" when bool.TryParse(value, out var lidPowerOn):
+                LidPowerOnController.SetEnabled(lidPowerOn);
+                return true;
+            case "--apply-touchscreen" when bool.TryParse(value, out var touchscreen):
+                TouchscreenController.SetEnabled(touchscreen);
                 return true;
             case "--apply-camera-off" when bool.TryParse(value, out var cameraOff):
                 CameraMuteController.SetCameraOff(cameraOff);
@@ -421,8 +465,13 @@ internal static class PrivilegedHardware
             }, ResultTimeoutMilliseconds)
             || result is null)
         {
+            // Команду уже забрали и, возможно, выполнили: повтор через UAC
+            // применил бы её второй раз.
             AppLog.Error($"Privileged hardware command {argument} returned no result");
-            return false;
+            throw new PrivilegedCommandException(L.T(
+                "Фоновая задача не сообщила итог команды.",
+                "The background task did not report the command result.",
+                "后台任务未返回命令结果。"));
         }
 
         HardwareSettings.HardwareCommandResult = null;
