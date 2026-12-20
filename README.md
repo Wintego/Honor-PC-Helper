@@ -6,7 +6,7 @@
 [![Downloads](https://img.shields.io/github/downloads/Wintego/Honor-PC-Helper/total)](https://github.com/Wintego/Honor-PC-Helper/releases)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011%20x64-blue)](#requirements)
 
-**Honor PC Helper** controls HONOR laptop hardware from the Windows tray: battery charge limit, keyboard backlight, performance mode, display refresh rate, turning the discrete NVIDIA card off (experimental), touchpad haptics and edge gestures, the microphone and camera function keys, and driver updates from HONOR's catalogs. It drives the HONOR BIOS WMI interface directly, so HONOR PC Manager does not have to be installed or running.
+**Honor PC Helper** controls HONOR laptop hardware from the Windows tray: battery charge limit, keyboard backlight, performance mode, display refresh rate and touchscreen, power-on when the lid opens, turning the discrete NVIDIA card off (experimental), touchpad haptics and gestures, the microphone and camera function keys, and driver updates from HONOR's catalogs. It drives the HONOR BIOS WMI interface directly, so HONOR PC Manager does not have to be installed or running.
 
 One portable `.exe` (~49 MB, self-contained): no installer, no service, no telemetry. The only background network request is the app's own update check against GitHub Releases — 2 minutes after start, then every 6 hours. HONOR's driver catalogs are queried only while **Drivers** is open.
 
@@ -21,15 +21,17 @@ One portable `.exe` (~49 MB, self-contained): no installer, no service, no telem
 | **Keyboard → Timeout** | Never, 15 s, 30 s, 1 min (default), 5 min | Idle timeout after which the firmware turns the backlight off |
 | **Keyboard → Schedule** | On/off, turn-on hour, turn-off hour, level | Turns the backlight on and off at whole hours. Changing the level by hand suspends the schedule until the next boundary |
 | **Touchpad → Vibration strength** | Low, Medium, High | Haptic feedback of the force pad. Shown only on models that have one |
-| **Touchpad → Edge gestures** | Brightness (left edge), Volume (right edge) | Enables or disables the vertical one-finger edge swipes |
-| **Refresh rate** | On/off checkbox, On battery: 60/120 Hz, On AC power: 60/120 Hz, Skip in full screen | Switches the panel refresh rate when the charger is plugged or unplugged. Off by default, and only acts while a single display is connected: with an external monitor or a wireless display the rate is left as it is. Full-screen games and video keep their rate |
+| **Touchpad → Gestures** | Brightness (left edge), Volume (right edge), Quick settings (two fingers, right), Minimize and close (top corners) | Brightness and volume are the vertical one-finger edge swipes. A two-finger swipe in from the right edge opens the Win+A panel. A press in the top-left corner minimizes the active window, in the top-right corner closes it like the × button. The last two are off by default |
+| **Display → Touchscreen** | On/off checkbox | Turns the touch controller off and on. Shown only on models with a touchscreen |
+| **Display → Refresh rate** | Leave as is (default), 60 Hz on battery and 120 Hz on AC, Always 120 Hz, Always 60 Hz, Skip in full screen | The rates are the ones the panel reports. The app restores the chosen rate when the charger is plugged or unplugged and after wake, and only while a single display is connected: with an external monitor or a wireless display the rate is left as it is. Full-screen games and video keep their rate |
+| **Power on when lid opens** | On/off checkbox | BIOS setting: a laptop that is shut down turns on when the lid is opened. Shown only when the firmware supports it |
 | **Graphics (experimental)** | Both (default), Integrated only, By power source | Turns the discrete NVIDIA card off after 30 seconds of idle time. By power source means integrated only on battery and both cards on AC power. The card stays on while any display runs on it (an external monitor wired to NVIDIA) and in HUNTER mode, and it is turned back on when the app exits. Shown only on models whose firmware supports switching the card on the fly. Not yet tested on real hardware with a discrete GPU |
 | **Update to …** | — | Appears while a newer release exists. Downloads and installs it; the app restarts |
 | **Performance mode** | On/off checkbox | Same switch as **Fn+P**. Requires AC power and at least 20% charge; turned off on sleep and when the charger is unplugged. The tray icon is filled while it is on. On models with HUNTER mode (MagicBook Pro 16 HUNTER) the item is greyed out while HUNTER is on: that mode is switched only in PC Manager |
 | **Drivers** | — | Opens the driver and BIOS window, see [Drivers](#drivers) |
 | **Start with Windows** | On/off checkbox | Adds or removes an `HKCU\…\Run` entry |
 
-Hovering the tray icon shows the live state: mode, backlight level, charge range, charge/discharge power in watts, CPU and battery temperature, both fan speeds (with the target speed, where the firmware reports one). The mode is read back from the firmware too, so a change made in PC Manager shows up. Sensors are polled at most once every 5 seconds and only while the pointer is on the icon.
+Hovering the tray icon shows the live state: mode, backlight level, charge range, charge/discharge power in watts, CPU and battery temperature, both fan speeds (with the target speed, where the firmware reports one), and the power agreed with the charger when it fits. The mode is read back from the firmware too, so a change made in PC Manager shows up. Sensors are polled at most once every 5 seconds and only while the pointer is on the icon.
 
 ## Function keys
 
@@ -41,7 +43,7 @@ Hovering the tray icon shows the live state: mode, backlight level, charge range
 
 **Fn+P** switches performance mode — the same switch as the tray menu item.
 
-Backlight level, haptics and edge gestures are reapplied after resume (including modern standby) and after the touchpad reconnects. The charge limit is checked after resume as well, and the chosen range is written back when the EC has dropped it. The refresh rate is checked after resume too: the driver brings back the firmware default. So is the discrete graphics card, in case the firmware turned it on during sleep.
+Backlight level, haptics and touchpad gestures are reapplied after resume (including modern standby) and after the touchpad reconnects. The charge limit is checked after resume as well, and the chosen range is written back when the EC has dropped it. The refresh rate is checked after resume too: the driver brings back the firmware default. So is the discrete graphics card, in case the firmware turned it on during sleep.
 
 Interface language follows the Windows display language: English, Russian, Simplified Chinese.
 
@@ -52,7 +54,7 @@ Interface language follows the Windows display language: English, Russian, Simpl
 - No .NET runtime: the release build is self-contained
 - HONOR PC Manager does **not** have to be installed or running
 
-Developed and verified on a HONOR MagicBook Pro 14 2026 (`ZQC-P`, BIOS 1.10, Windows 11 26200). The available features depend on the machine and the BIOS: touchpad haptics and edge gestures exist only on force-pad models, some machines expose fewer sensors. Anything the firmware does not answer is hidden from the menu.
+Developed and verified on a HONOR MagicBook Pro 14 2026 (`ZQC-P`, BIOS 1.10, Windows 11 26200). The available features depend on the machine and the BIOS: touchpad haptics and gestures exist only on force-pad models, some machines expose fewer sensors. Anything the firmware does not answer is hidden from the menu.
 
 ## Install and run
 
@@ -96,8 +98,9 @@ The update is downloaded, then checked against the release asset size, the `sha2
 | Downloads (removed at next start) | `%LocalAppData%\HonorPCHelper\DriverUpdates`, `…\AppUpdates` |
 | Flag "the app turned the NVIDIA card off" | `%LocalAppData%\HonorPCHelper\dgpu-restore.flag` |
 | Privileged task | Task Scheduler → `Honor PC Helper Privileged Hardware` |
+| Touch controller used by the touchscreen switch | `HKLM\SOFTWARE\HonorPCHelper\TouchscreenController` |
 
-Charge thresholds and the backlight timeout are stored by the firmware itself, not by this app.
+Charge thresholds, the backlight timeout and power-on when the lid opens are stored by the firmware itself, not by this app.
 
 ## Command line
 
@@ -110,6 +113,8 @@ Without arguments the app runs as a tray icon.
 | `--set-keyboard-backlight-timeout <seconds>` | Same, for the idle timeout (0 = never) |
 | `--set-power-unlock <true\|false>` | Same, for performance mode |
 | `--set-camera-off <true\|false>` | Same, for the camera switch |
+| `--set-touchscreen <true\|false>` | Same, for the touchscreen |
+| `--set-lid-power-on <true\|false>` | Same, for power-on when the lid opens |
 | `--apply-…` | The same settings, applied silently by the privileged task |
 | `--install-privileged-tasks` | Creates the privileged task without changing anything |
 | `--uninstall-privileged-tasks` | Removes it (run from an elevated prompt) |
@@ -143,7 +148,7 @@ Exit codes: `0` success, `1` failure, `2` the argument value was not understood.
 2. From an elevated prompt: `HonorPCHelper.exe --uninstall-privileged-tasks`.
 3. Delete `HKCU\Software\HonorPCHelper`, `%LocalAppData%\HonorPCHelper` and the exe.
 
-Set the charge limit to **Disabled** before removing the app if you want the battery to charge to 100% again — the thresholds live in the EC and stay there.
+Set the charge limit to **Disabled** before removing the app if you want the battery to charge to 100% again — the thresholds live in the EC and stay there. If you turned the touchscreen off, turn it back on first as well.
 
 ## Build from source
 
@@ -154,6 +159,10 @@ Requires the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0):
 ```
 
 The result is a single self-contained, compressed `dist\HonorPCHelper.exe`.
+
+## License
+
+[MIT](LICENSE).
 
 ## Donate
 
