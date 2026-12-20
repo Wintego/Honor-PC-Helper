@@ -26,8 +26,14 @@ internal sealed class ApplicationUpdateService
 
     private const string BackupSuffix = ".old";
 
+    private const string Repository = "Wintego/Honor-PC-Helper";
+    private const string AssetName = "HonorPCHelper.exe";
+
     private static readonly Uri LatestReleaseApi =
-        new("https://api.github.com/repos/Wintego/honor-pc-helper/releases/latest");
+        new($"https://api.github.com/repos/{Repository}/releases/latest");
+
+    private static readonly Uri LatestReleasePage =
+        new($"https://github.com/{Repository}/releases/latest");
 
     private static readonly HttpClient Http = CreateHttpClient();
 
@@ -62,20 +68,25 @@ internal sealed class ApplicationUpdateService
         if (latestVersion <= CurrentVersion)
             return new ApplicationUpdateCheck(latestVersion, null);
 
-        if (!root.TryGetProperty("assets", out var assets))
+        if (root.TryGetProperty("draft", out var draft) && draft.ValueKind == JsonValueKind.True
+            || root.TryGetProperty("prerelease", out var prerelease) && prerelease.ValueKind == JsonValueKind.True)
+            return new ApplicationUpdateCheck(latestVersion, null);
+
+        if (!root.TryGetProperty("assets", out var assets) || assets.ValueKind != JsonValueKind.Array)
             return new ApplicationUpdateCheck(latestVersion, null);
         foreach (var asset in assets.EnumerateArray())
         {
             if (!asset.TryGetProperty("name", out var name)
-                || !string.Equals(name.GetString(), "HonorPCHelper.exe", StringComparison.OrdinalIgnoreCase)
-                || !asset.TryGetProperty("browser_download_url", out var downloadText)
-                || !Uri.TryCreate(downloadText.GetString(), UriKind.Absolute, out var downloadUrl))
+                || !string.Equals(name.GetString(), AssetName, StringComparison.OrdinalIgnoreCase))
                 continue;
 
-            var pageText = root.TryGetProperty("html_url", out var page) ? page.GetString() : null;
-            var releasePage = Uri.TryCreate(pageText, UriKind.Absolute, out var pageUrl)
-                ? pageUrl
-                : new Uri("https://github.com/Wintego/honor-pc-helper/releases/latest");
+            // Ответ API - единственный источник адреса, размера и хеша, поэтому
+            // принимается только ассет этого репозитория по точному адресу
+            // и только с размером и SHA-256: без них проверять загрузку нечем.
+            var expectedUrl = $"https://github.com/{Repository}/releases/download/{tag}/{AssetName}";
+            var downloadText = asset.TryGetProperty("browser_download_url", out var downloadElement)
+                ? downloadElement.GetString()
+                : null;
             var size = asset.TryGetProperty("size", out var sizeElement) && sizeElement.TryGetInt64(out var value)
                 ? value
                 : 0;
@@ -85,8 +96,22 @@ internal sealed class ApplicationUpdateService
             var sha256 = digest?.StartsWith("sha256:", StringComparison.OrdinalIgnoreCase) == true
                 ? digest[7..]
                 : null;
+            if (!string.Equals(downloadText, expectedUrl, StringComparison.OrdinalIgnoreCase)
+                || size <= 0
+                || sha256 is not { Length: 64 } || !sha256.All(char.IsAsciiHexDigit))
+            {
+                AppLog.Info($"Application update {tag} ignored: unexpected asset metadata ({downloadText}, size {size}, digest {digest ?? "none"})");
+                return new ApplicationUpdateCheck(latestVersion, null);
+            }
+
+            var pageText = root.TryGetProperty("html_url", out var page) ? page.GetString() : null;
+            var releasePage = Uri.TryCreate(pageText, UriKind.Absolute, out var pageUrl)
+                && pageUrl.Scheme == Uri.UriSchemeHttps
+                && pageUrl.Host.Equals("github.com", StringComparison.OrdinalIgnoreCase)
+                    ? pageUrl
+                    : LatestReleasePage;
             return new ApplicationUpdateCheck(latestVersion,
-                new ApplicationUpdate(latestVersion, downloadUrl, releasePage, size, sha256));
+                new ApplicationUpdate(latestVersion, new Uri(expectedUrl), releasePage, size, sha256));
         }
         return new ApplicationUpdateCheck(latestVersion, null);
     }
@@ -104,7 +129,7 @@ internal sealed class ApplicationUpdateService
                    HttpCompletionOption.ResponseHeadersRead, cancellationToken))
         {
             response.EnsureSuccessStatusCode();
-            var total = response.Content.Headers.ContentLength ?? update.Size;
+            var total = update.Size;
             await using var source = await response.Content.ReadAsStreamAsync(cancellationToken);
             await using var destination = new FileStream(
                 downloadedPath, FileMode.Create, FileAccess.Write, FileShare.None, 81920, true);
@@ -113,8 +138,14 @@ internal sealed class ApplicationUpdateService
             int read;
             while ((read = await source.ReadAsync(buffer, cancellationToken)) > 0)
             {
-                await destination.WriteAsync(buffer.AsMemory(0, read), cancellationToken);
                 written += read;
+                // Файл больше заявленного - это не тот ассет; дальше качать незачем.
+                if (written > update.Size)
+                    throw new InvalidDataException(L.T(
+                        "Размер загруженного обновления не совпадает с размером файла релиза.",
+                        "The downloaded update size does not match the release asset.",
+                        "下载的更新大小与发布文件不匹配。"));
+                await destination.WriteAsync(buffer.AsMemory(0, read), cancellationToken);
                 if (total > 0)
                     progress?.Report((int)Math.Clamp(written * 100 / total, 0, 100));
             }
@@ -122,7 +153,7 @@ internal sealed class ApplicationUpdateService
 
         await ValidateDownloadedApplicationAsync(downloadedPath, update, cancellationToken);
         PreloadReferencedAssemblies();
-        await ApplyUpdateAsync(downloadedPath, cancellationToken);
+        await ApplyUpdateAsync(downloadedPath, update.Sha256!, cancellationToken);
         StartUpdatedApplication();
         Application.Exit();
     }
@@ -132,7 +163,7 @@ internal sealed class ApplicationUpdateService
         ApplicationUpdate update,
         CancellationToken cancellationToken)
     {
-        if (update.Size > 0 && new FileInfo(path).Length != update.Size)
+        if (new FileInfo(path).Length != update.Size)
             throw new InvalidDataException(L.T(
                 "Размер загруженного обновления не совпадает с размером файла релиза.",
                 "The downloaded update size does not match the release asset.",
@@ -147,9 +178,8 @@ internal sealed class ApplicationUpdateService
                     "下载的更新文件无效。"));
         }
 
-        if (!string.IsNullOrWhiteSpace(update.Sha256))
+        await using (var stream = File.OpenRead(path))
         {
-            await using var stream = File.OpenRead(path);
             var actualHash = Convert.ToHexString(await SHA256.HashDataAsync(stream, cancellationToken));
             if (!actualHash.Equals(update.Sha256, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidDataException(L.T(
@@ -206,13 +236,13 @@ internal sealed class ApplicationUpdateService
     /// Права администратора запрашиваются только там, где каталог приложения
     /// закрыт на запись, - например, если portable-файл лежит в Program Files.
     /// </summary>
-    private async Task ApplyUpdateAsync(string downloadedPath, CancellationToken cancellationToken)
+    private async Task ApplyUpdateAsync(string downloadedPath, string sha256, CancellationToken cancellationToken)
     {
         var targetPath = ResolveTargetPath();
         var backupPath = ChooseBackupPath(targetPath);
 
         if (!TryReplaceInPlace(downloadedPath, targetPath, backupPath))
-            await ReplaceElevatedAsync(downloadedPath, targetPath, backupPath, cancellationToken);
+            await ReplaceElevatedAsync(downloadedPath, targetPath, backupPath, sha256, cancellationToken);
 
         HideBackup(backupPath);
         TryDeleteDirectory(Path.GetDirectoryName(downloadedPath));
@@ -276,16 +306,33 @@ internal sealed class ApplicationUpdateService
         }
     }
 
+    /// <summary>
+    /// Замена с правами администратора. Скачанный файл лежит в профиле
+    /// пользователя, и между проверкой и копированием его мог подменить любой
+    /// процесс этого пользователя. Поэтому хеш проверяется ещё раз уже
+    /// в защищённом каталоге, тем же процессом с правами администратора:
+    /// иначе подмена попала бы в Program Files, а оттуда - в привилегированную
+    /// задачу. При несовпадении прежняя сборка возвращается на место.
+    /// </summary>
     private static async Task ReplaceElevatedAsync(
         string downloadedPath,
         string targetPath,
         string backupPath,
+        string sha256,
         CancellationToken cancellationToken)
     {
         static string PsLiteral(string value) => "'" + value.Replace("'", "''") + "'";
+        var target = PsLiteral(targetPath);
+        var backup = PsLiteral(backupPath);
         var script = "$ErrorActionPreference='Stop';"
-            + $"Move-Item -LiteralPath {PsLiteral(targetPath)} -Destination {PsLiteral(backupPath)} -Force;"
-            + $"Copy-Item -LiteralPath {PsLiteral(downloadedPath)} -Destination {PsLiteral(targetPath)} -Force";
+            + $"Move-Item -LiteralPath {target} -Destination {backup} -Force;"
+            + "try{"
+            + $"Copy-Item -LiteralPath {PsLiteral(downloadedPath)} -Destination {target} -Force;"
+            + $"if((Get-FileHash -LiteralPath {target} -Algorithm SHA256).Hash -ne {PsLiteral(sha256.ToUpperInvariant())}){{throw 'hash'}}"
+            + "}catch{"
+            + $"Remove-Item -LiteralPath {target} -Force -ErrorAction SilentlyContinue;"
+            + $"Move-Item -LiteralPath {backup} -Destination {target} -Force;"
+            + "exit 3}";
         var encoded = Convert.ToBase64String(Encoding.Unicode.GetBytes(script));
         var startInfo = new ProcessStartInfo("powershell.exe")
         {

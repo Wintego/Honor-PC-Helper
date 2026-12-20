@@ -18,6 +18,7 @@ Fixed:
 - BIOS WMI calls time out after 20 seconds instead of hanging.
 - Touchpad settings were not reapplied when an I2C touchpad reconnected.
 - The driver download check treated any host ending in `honor.com`, such as `notahonor.com`, as an official HONOR host.
+- App updates are accepted only from the exact release asset of this repository and only with a published size and SHA-256. When the exe lives in a protected folder such as `Program Files`, the hash is checked again after the file is copied there with administrator rights, and the previous build is put back on a mismatch.
 - Unhandled errors are now written to the log.
 
 The project is now released under the MIT license.
