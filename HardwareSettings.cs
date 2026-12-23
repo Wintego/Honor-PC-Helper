@@ -21,6 +21,7 @@ internal static class HardwareSettings
     private const string HunterModeValue = "HunterModeActive";
     private const string BatteryProtectionValue = "BatteryProtectionMode";
     private const string PreferredBatteryProtectionValue = "PreferredBatteryProtectionMode";
+    private const string FullChargeOnceValue = "FullChargeOnce";
     private const string PowerUnlockValue = "PowerUnlockEnabled";
     private const string BacklightScheduleEnabledValue = "BacklightScheduleEnabled";
     private const string BacklightOnHourValue = "BacklightOnHour";
@@ -153,6 +154,16 @@ internal static class HardwareSettings
     {
         get => ReadEnum<BatteryProtectionMode>(PreferredBatteryProtectionValue);
         set => WriteEnum(PreferredBatteryProtectionValue, value);
+    }
+
+    /// <summary>
+    /// Разовая зарядка до 100 %; null - не включена. Режим, к которому надо
+    /// вернуться, всё это время лежит в PreferredBatteryProtection.
+    /// </summary>
+    internal static FullChargeOnceState? FullChargeOnce
+    {
+        get => ReadEnum<FullChargeOnceState>(FullChargeOnceValue);
+        set => WriteEnum(FullChargeOnceValue, value);
     }
 
     /// <summary>

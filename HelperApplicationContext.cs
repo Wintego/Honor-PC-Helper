@@ -198,6 +198,9 @@ internal sealed class HelperApplicationContext : ApplicationContext
         // Видеокарту, оставленную выключенной прошлой сессией, возвращаем сразу.
         _ = _discreteGpu.StartAsync();
 
+        // Кабель могли отключить, пока приложение не работало.
+        _ = _batteryProtection.CheckFullChargeOnceAsync("startup");
+
         _ = RefreshSensorsAsync();
     }
 
@@ -837,6 +840,7 @@ internal sealed class HelperApplicationContext : ApplicationContext
             // Отключение и подключение зарядки - единственный повод менять
             // частоту: в остальное время выбор человека не трогается.
             _ = _refreshRate.ApplyAsync("power");
+            _ = _batteryProtection.CheckFullChargeOnceAsync("power");
             _discreteGpu.Request("power");
             return;
         }

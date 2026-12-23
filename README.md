@@ -16,7 +16,7 @@ One portable `.exe` (~49 MB, self-contained): no installer, no service, no telem
 
 | Menu item | Options | Effect |
 | --- | --- | --- |
-| **Charge limit** | Disabled (0–100%), Home 40–70%, Office 70–90%, Travel 95–100% | Writes both thresholds into the EC. They survive reboot and stay in effect while the app is not running |
+| **Charge limit** | Disabled (0–100%), Home 40–70%, Office 70–90%, Travel 95–100%, Charge to 100% once | Writes both thresholds into the EC. They survive reboot and stay in effect while the app is not running. **Charge to 100% once** lifts the Home or Office limit until the charger is unplugged, then the app brings the limit back. It can be turned on before the charger is plugged in; click it again to cancel. The app has to be running to restore the limit: if it was closed, it checks on the next start |
 | **Keyboard → Backlight** | Off, Weak, Strong | Sets the backlight level. Changes made from the keyboard are reflected in the menu |
 | **Keyboard → Timeout** | Never, 15 s, 30 s, 1 min (default), 5 min | Idle timeout after which the firmware turns the backlight off |
 | **Keyboard → Schedule** | On/off, turn-on hour, turn-off hour, level | Turns the backlight on and off at whole hours. Changing the level by hand suspends the schedule until the next boundary |
