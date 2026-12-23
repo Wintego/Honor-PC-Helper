@@ -274,6 +274,53 @@ internal static partial class NativeMethods
         SafeFileHandle file, [In] byte[] buffer, uint bytesToWrite,
         out uint bytesWritten, IntPtr overlapped);
 
+    // --- Батарея ---
+
+    internal static readonly Guid GuidDeviceBattery = new("72631e54-78a4-11d0-bcf7-00aa00b7b32a");
+    internal const uint IoctlBatteryQueryTag = 0x00294040;
+    internal const uint IoctlBatteryQueryInformation = 0x00294044;
+    internal const uint BatterySystemBattery = 0x80000000;
+    internal const uint BatteryCapacityRelative = 0x40000000;
+    internal const uint BatteryIsShortTerm = 0x20000000;
+    internal const uint BatteryUnknownCapacity = 0xFFFFFFFF;
+
+    /// <summary>BATTERY_QUERY_INFORMATION. Нулевой уровень запрашивает BATTERY_INFORMATION.</summary>
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct BatteryQueryInformation
+    {
+        internal uint BatteryTag;
+        internal int InformationLevel;
+        internal int AtRate;
+    }
+
+    /// <summary>BATTERY_INFORMATION, 36 байт. Ёмкости в мВт·ч, если не выставлен BatteryCapacityRelative.</summary>
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct BatteryInformation
+    {
+        internal uint Capabilities;
+        // Technology и три зарезервированных байта.
+        internal uint Technology;
+        internal uint Chemistry;
+        internal uint DesignedCapacity;
+        internal uint FullChargedCapacity;
+        internal uint DefaultAlert1;
+        internal uint DefaultAlert2;
+        internal uint CriticalBias;
+        internal uint CycleCount;
+    }
+
+    [LibraryImport("kernel32.dll", EntryPoint = "DeviceIoControl", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static partial bool QueryBatteryTag(
+        SafeFileHandle device, uint controlCode, in uint waitMilliseconds, int inputSize,
+        out uint batteryTag, int outputSize, out int bytesReturned, IntPtr overlapped);
+
+    [LibraryImport("kernel32.dll", EntryPoint = "DeviceIoControl", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static partial bool QueryBatteryInformation(
+        SafeFileHandle device, uint controlCode, in BatteryQueryInformation query, int inputSize,
+        out BatteryInformation information, int outputSize, out int bytesReturned, IntPtr overlapped);
+
     // --- Дисплей ---
     //
     // DEVMODEW и DISPLAY_DEVICEW содержат строки фиксированной длины, поэтому

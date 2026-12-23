@@ -79,6 +79,26 @@ internal static class RefreshRateController
     }
 
     /// <summary>
+    /// Следующая частота по кругу; null - выбирать не из чего. Часть панелей
+    /// отдаёт одну частоту двумя режимами, 59 и 60 или 119 и 120: из такой пары
+    /// остаётся старшая, иначе нажатие ничего бы не меняло.
+    /// </summary>
+    internal static uint? Next(IReadOnlyList<uint> available, uint current)
+    {
+        var rates = available.Where(rate => !available.Contains(rate + 1)).ToList();
+        if (rates.Count < 2)
+            return null;
+
+        foreach (var rate in rates)
+        {
+            if (rate > current + 1)
+                return rate;
+        }
+
+        return rates[0];
+    }
+
+    /// <summary>
     /// Переключает частоту в текущем разрешении и проверяет результат чтением
     /// режима: драйвер Intel принимает запрос и в редких случаях оставляет
     /// прежнюю частоту, поэтому успешный код возврата ещё ничего не значит.

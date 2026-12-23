@@ -16,6 +16,9 @@ internal static class RefreshRatePolicy
         => NativeMethods.SHQueryUserNotificationState(out var state) == 0
            && state is NativeMethods.QunsRunningD3dFullScreen or NativeMethods.QunsPresentationMode;
 
+    internal static bool OnBattery()
+        => SystemInformation.PowerStatus.PowerLineStatus == PowerLineStatus.Offline;
+
     /// <summary>
     /// Частота для текущего источника питания, Гц. null - переключать нечего:
     /// функция выключена, частота для этого источника не задана или на экране
@@ -26,8 +29,7 @@ internal static class RefreshRatePolicy
         if (!HardwareSettings.RefreshRateSwitch)
             return null;
 
-        var onBattery = SystemInformation.PowerStatus.PowerLineStatus == PowerLineStatus.Offline;
-        var target = onBattery
+        var target = OnBattery()
             ? HardwareSettings.BatteryRefreshRate
             : HardwareSettings.AcRefreshRate;
         if (target == 0)

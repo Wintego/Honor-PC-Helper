@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Management;
 
 namespace HonorPCHelper;
@@ -17,6 +18,19 @@ internal sealed class PowerModeEventService : IDisposable
     // разный (встречался и E0_77), а событие идёт по общей схеме с F7 и F8.
     private const uint ScreenshotKeyCode = 0x28E;
 
+    // Fn+R. Прошивка сообщает только о нажатии, частоту меняет приложение.
+    // 0x2A7 проверен по DSDT у ZQC-P, 0x2C0 шлют старые модели на платформе Huawei.
+    private const uint RefreshRateKeyCode = 0x2A7;
+    private const uint LegacyRefreshRateKeyCode = 0x2C0;
+
+    // Прошивка сочла зарядное устройство слабым или нестандартным.
+    private const uint WeakChargerCode = 0x296;
+
+    // Ошибка питания через USB-C, у порта Thunderbolt код свой. DSDT у ZQC-P
+    // их не содержит, коды известны по другим моделям.
+    private const uint UsbPowerErrorCode = 0x293;
+    private const uint ThunderboltPowerErrorCode = 0x2C2;
+
     // Клавиша переключает состояние, поэтому лишнее событие обошлось бы дорого.
     // На проверенной машине одно нажатие даёт ровно одно событие, но у другой
     // прошивки это не гарантировано. Порог подавляющий - отсчёт продлевается
@@ -29,6 +43,9 @@ internal sealed class PowerModeEventService : IDisposable
     private readonly Action _onMicMuteKey;
     private readonly Action _onCameraKey;
     private readonly Action _onScreenshotKey;
+    private readonly Action _onRefreshRateKey;
+    private readonly Action _onWeakCharger;
+    private readonly Action _onUsbPowerError;
     private readonly Func<bool>? _shouldIgnoreBacklightEvent;
     // Паузы перед повторной подпиской, если служба WMI оборвала текущую:
     // без неё все клавиши, идущие через OemWMIEvent, молча перестают работать.
@@ -44,6 +61,11 @@ internal sealed class PowerModeEventService : IDisposable
     private long _lastMicMuteKeyTime = -HotkeyDebounceMilliseconds;
     private long _lastCameraKeyTime = -HotkeyDebounceMilliseconds;
     private long _lastScreenshotKeyTime = -HotkeyDebounceMilliseconds;
+    private long _lastRefreshRateKeyTime = -HotkeyDebounceMilliseconds;
+    private long _lastUsbPowerErrorTime = -HotkeyDebounceMilliseconds;
+    // Коды без обработчика попадают в журнал по одному разу за запуск: по ним
+    // можно разобраться с клавишей, которая на чужой модели ничего не делает.
+    private readonly ConcurrentDictionary<uint, bool> _reportedCodes = new();
 
     internal PowerModeEventService(
         Action<bool> onModeChanged,
@@ -51,6 +73,9 @@ internal sealed class PowerModeEventService : IDisposable
         Action onMicMuteKey,
         Action onCameraKey,
         Action onScreenshotKey,
+        Action onRefreshRateKey,
+        Action onWeakCharger,
+        Action onUsbPowerError,
         Func<bool>? shouldIgnoreBacklightEvent = null)
     {
         _onModeChanged = onModeChanged;
@@ -58,6 +83,9 @@ internal sealed class PowerModeEventService : IDisposable
         _onMicMuteKey = onMicMuteKey;
         _onCameraKey = onCameraKey;
         _onScreenshotKey = onScreenshotKey;
+        _onRefreshRateKey = onRefreshRateKey;
+        _onWeakCharger = onWeakCharger;
+        _onUsbPowerError = onUsbPowerError;
         _shouldIgnoreBacklightEvent = shouldIgnoreBacklightEvent;
     }
 
@@ -210,6 +238,27 @@ internal sealed class PowerModeEventService : IDisposable
             return;
         }
 
+        if (code is RefreshRateKeyCode or LegacyRefreshRateKeyCode)
+        {
+            if (Accept(ref _lastRefreshRateKeyTime))
+                _onRefreshRateKey();
+            return;
+        }
+
+        if (code == WeakChargerCode)
+        {
+            // Повторы гасит получатель: одно предупреждение на подключение.
+            _onWeakCharger();
+            return;
+        }
+
+        if (code is UsbPowerErrorCode or ThunderboltPowerErrorCode)
+        {
+            if (Accept(ref _lastUsbPowerErrorTime))
+                _onUsbPowerError();
+            return;
+        }
+
         if (code is 0x2B1 or 0x2B2 or 0x2B3)
         {
             // Right after wake the firmware re-initializes the backlight and emits
@@ -239,7 +288,11 @@ internal sealed class PowerModeEventService : IDisposable
         }
 
         if (code is not (0x2A0 or 0x2A1 or 0x2A6))
+        {
+            if (_reportedCodes.TryAdd(code, true))
+                AppLog.Info($"Unhandled HONOR WMI event 0x{code:X}");
             return;
+        }
 
         var now = Environment.TickCount64;
         if (now - Interlocked.Read(ref _lastEventTime) < 500)

@@ -10,6 +10,7 @@ internal static class BatteryProtectionMenu
         // в EC временное, а не выбор "Отключено".
         BatteryProtectionMode? currentMode = fullChargeOnce ? null : knownMode ?? BatteryProtectionMode.Home;
 
+        menu.AddItem(L.T("Ограничение заряда", "Charge limit", "充电限制"), null, enabled: false);
         menu.AddItem(
             L.T("Отключено", "Disabled", "关闭"),
             async () => await ApplyModeAsync(BatteryProtectionMode.Disabled),

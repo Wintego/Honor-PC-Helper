@@ -22,6 +22,7 @@ internal static class HardwareSettings
     private const string BatteryProtectionValue = "BatteryProtectionMode";
     private const string PreferredBatteryProtectionValue = "PreferredBatteryProtectionMode";
     private const string FullChargeOnceValue = "FullChargeOnce";
+    private const string WeakChargerAlertValue = "WeakChargerAlert";
     private const string PowerUnlockValue = "PowerUnlockEnabled";
     private const string BacklightScheduleEnabledValue = "BacklightScheduleEnabled";
     private const string BacklightOnHourValue = "BacklightOnHour";
@@ -164,6 +165,13 @@ internal static class HardwareSettings
     {
         get => ReadEnum<FullChargeOnceState>(FullChargeOnceValue);
         set => WriteEnum(FullChargeOnceValue, value);
+    }
+
+    /// <summary>Предупреждать, что зарядное устройство не справляется. По умолчанию включено.</summary>
+    internal static bool WeakChargerAlert
+    {
+        get => ReadInt(WeakChargerAlertValue) is not { } value || value != 0;
+        set => WriteInt(WeakChargerAlertValue, value ? 1 : 0);
     }
 
     /// <summary>

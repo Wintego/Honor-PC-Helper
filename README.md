@@ -6,7 +6,7 @@
 [![Downloads](https://img.shields.io/github/downloads/Wintego/Honor-PC-Helper/total)](https://github.com/Wintego/Honor-PC-Helper/releases)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011%20x64-blue)](#requirements)
 
-**Honor PC Helper** controls HONOR laptop hardware from the Windows tray: battery charge limit, keyboard backlight, performance mode, display refresh rate and touchscreen, power-on when the lid opens, turning the discrete NVIDIA card off (experimental), touchpad haptics and gestures, the microphone and camera function keys, and driver updates from HONOR's catalogs. It drives the HONOR BIOS WMI interface directly, so HONOR PC Manager does not have to be installed or running.
+**Honor PC Helper** controls HONOR laptop hardware from the Windows tray: battery charge limit and wear, weak charger warnings, keyboard backlight, performance mode, display refresh rate and touchscreen, power-on when the lid opens, turning the discrete NVIDIA card off (experimental), touchpad haptics and gestures, the microphone and camera function keys, and driver updates from HONOR's catalogs. It drives the HONOR BIOS WMI interface directly, so HONOR PC Manager does not have to be installed or running.
 
 One portable `.exe` (~49 MB, self-contained): no installer, no service, no telemetry. The only background network request is the app's own update check against GitHub Releases — 2 minutes after start, then every 6 hours. HONOR's driver catalogs are queried only while **Drivers** is open.
 
@@ -16,14 +16,16 @@ One portable `.exe` (~49 MB, self-contained): no installer, no service, no telem
 
 | Menu item | Options | Effect |
 | --- | --- | --- |
-| **Charge limit** | Disabled (0–100%), Home 40–70%, Office 70–90%, Travel 95–100%, Charge to 100% once | Writes both thresholds into the EC. They survive reboot and stay in effect while the app is not running. **Charge to 100% once** lifts the Home or Office limit until the charger is unplugged, then the app brings the limit back. It can be turned on before the charger is plugged in; click it again to cancel. The app has to be running to restore the limit: if it was closed, it checks on the next start |
+| **Battery → Charge limit** | Disabled (0–100%), Home 40–70%, Office 70–90%, Travel 95–100%, Charge to 100% once | Writes both thresholds into the EC. They survive reboot and stay in effect while the app is not running. **Charge to 100% once** lifts the Home or Office limit until the charger is unplugged, then the app brings the limit back. It can be turned on before the charger is plugged in; click it again to cancel. The app has to be running to restore the limit: if it was closed, it checks on the next start |
+| **Battery → Warn about a weak charger** | On/off checkbox, on by default | A notification when the charger you plug in provides less than 60 W, when the firmware reports a weak charger or a USB-C power error, or when the battery keeps draining for a minute while plugged in. At most one weak charger warning per connection. The wattage of a charger that was already connected when the app started is not checked |
+| **Battery → Capacity, Charge cycles** | Read only | How much the battery holds now compared to when it was new, and the number of charge cycles, as reported by the battery itself. Shown only when the battery reports them |
 | **Keyboard → Backlight** | Off, Weak, Strong | Sets the backlight level. Changes made from the keyboard are reflected in the menu |
 | **Keyboard → Timeout** | Never, 15 s, 30 s, 1 min (default), 5 min | Idle timeout after which the firmware turns the backlight off |
 | **Keyboard → Schedule** | On/off, turn-on hour, turn-off hour, level | Turns the backlight on and off at whole hours. Changing the level by hand suspends the schedule until the next boundary |
 | **Touchpad → Vibration strength** | Low, Medium, High | Haptic feedback of the force pad. Shown only on models that have one |
 | **Touchpad → Gestures** | Brightness (left edge), Volume (right edge), Quick settings (two fingers, right), Minimize and close (top corners) | Brightness and volume are the vertical one-finger edge swipes. A two-finger swipe in from the right edge opens the Win+A panel. A press in the top-left corner minimizes the active window, in the top-right corner closes it like the × button. The last two are off by default |
 | **Display → Touchscreen** | On/off checkbox | Turns the touch controller off and on. Shown only on models with a touchscreen |
-| **Display → Refresh rate** | Leave as is (default), 60 Hz on battery and 120 Hz on AC, Always 120 Hz, Always 60 Hz, Skip in full screen | The rates are the ones the panel reports. The app restores the chosen rate when the charger is plugged or unplugged and after wake, and only while a single display is connected: with an external monitor or a wireless display the rate is left as it is. Full-screen games and video keep their rate |
+| **Display → Refresh rate** | Leave as is (default), 60 Hz on battery and 120 Hz on AC, Always 120 Hz, Always 60 Hz, Skip in full screen | The rates are the ones the panel reports. The app restores the chosen rate when the charger is plugged or unplugged and after wake, and only while a single display is connected: with an external monitor or a wireless display the rate is left as it is. Full-screen games and video keep their rate. **Fn+R** switches the rate too |
 | **Power on when lid opens** | On/off checkbox | BIOS setting: a laptop that is shut down turns on when the lid is opened. Shown only when the firmware supports it |
 | **Graphics (experimental)** | Both (default), Integrated only, By power source | Turns the discrete NVIDIA card off after 30 seconds of idle time. By power source means integrated only on battery and both cards on AC power. The card stays on while any display runs on it (an external monitor wired to NVIDIA) and in HUNTER mode, and it is turned back on when the app exits. Shown only on models whose firmware supports switching the card on the fly. Not yet tested on real hardware with a discrete GPU |
 | **Update to …** | — | Appears while a newer release exists. Downloads and installs it; the app restarts |
@@ -31,7 +33,7 @@ One portable `.exe` (~49 MB, self-contained): no installer, no service, no telem
 | **Drivers** | — | Opens the driver and BIOS window, see [Drivers](#drivers) |
 | **Start with Windows** | On/off checkbox | Adds or removes an `HKCU\…\Run` entry |
 
-Hovering the tray icon shows the live state: mode, backlight level, charge range, charge/discharge power in watts, CPU and battery temperature, both fan speeds (with the target speed, where the firmware reports one), and the power agreed with the charger when it fits. The mode is read back from the firmware too, so a change made in PC Manager shows up. Sensors are polled at most once every 5 seconds and only while the pointer is on the icon.
+Hovering the tray icon shows the live state: mode, backlight level, charge range, charge/discharge power in watts, CPU and battery temperature, both fan speeds (with the target speed, where the firmware reports one), and the power agreed with the charger when it fits. The mode is read back from the firmware too, so a change made in PC Manager shows up. Sensors are polled at most once every 5 seconds and only while the pointer is on the icon; apart from that, the app reads them a few times at startup, after wake and when a charger is plugged in.
 
 ## Function keys
 
@@ -40,6 +42,8 @@ Hovering the tray icon shows the live state: mode, backlight level, charge range
 **F8** turns the camera off and on and raises a system notification with the new state. The device stays connected and the switch works mid-call: apps receive a black frame. The state survives a reboot. The first press may ask for administrator rights once.
 
 **F12** opens the screen snip overlay, the same as Win+Shift+S. Windows itself cannot assign anything to this key: it sends a firmware event and a scan code with no virtual key behind it.
+
+**Fn+R** switches the display to the next refresh rate the panel supports and shows a notification. It works while a single display is connected. If the menu is set to **Always … Hz**, the setting follows the keys. With separate rates for battery and AC, the rate picked with the keys stays until the charger is plugged in or unplugged. While the HONOR PC Manager on-screen display (`OSD_Daemon.exe`) is running, the keys are left to it.
 
 **Fn+P** switches performance mode — the same switch as the tray menu item.
 
@@ -134,7 +138,7 @@ Exit codes: `0` success, `1` failure, `2` the argument value was not understood.
 
 **Fn+P is not reflected in the menu.** The app listens to `OemWMIEvent`; if the WMI event subscription could not start, the reason is in the log.
 
-**F7, F8 or F12 does nothing.** They ride on the same `OemWMIEvent` subscription as Fn+P, so check the log for that first. The event codes are `0x287` (microphone), `0x288` (camera) and `0x28E` (screenshot) on a MagicBook Pro 14; if yours sends something else, open an issue with the codes your machine reports.
+**F7, F8, F12 or Fn+R does nothing.** They ride on the same `OemWMIEvent` subscription as Fn+P, so check the log for that first. The event codes are `0x287` (microphone), `0x288` (camera), `0x28E` (screenshot) and `0x2A7` (Fn+R) on a MagicBook Pro 14. If yours sends something else, the log has a line `Unhandled HONOR WMI event 0x…`, written once per code after each start of the app. Open an issue with that line and the laptop model.
 
 **F8 shows the notification but the camera keeps filming.** The model ships a camera without the Device MFT that reads `CameraStatus`. Open an issue with the laptop model and the camera's device ID from Device Manager.
 
@@ -148,7 +152,7 @@ Exit codes: `0` success, `1` failure, `2` the argument value was not understood.
 2. From an elevated prompt: `HonorPCHelper.exe --uninstall-privileged-tasks`.
 3. Delete `HKCU\Software\HonorPCHelper`, `%LocalAppData%\HonorPCHelper` and the exe.
 
-Set the charge limit to **Disabled** before removing the app if you want the battery to charge to 100% again — the thresholds live in the EC and stay there. If you turned the touchscreen off, turn it back on first as well.
+Set **Battery → Charge limit** to **Disabled** before removing the app if you want the battery to charge to 100% again — the thresholds live in the EC and stay there. If you turned the touchscreen off, turn it back on first as well.
 
 ## Build from source
 

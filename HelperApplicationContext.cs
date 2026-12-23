@@ -21,6 +21,7 @@ internal sealed class HelperApplicationContext : ApplicationContext
     private PowerModeEventService? _powerModeEvents;
     private readonly BacklightScheduleService _backlightSchedule;
     private readonly BatteryProtectionService _batteryProtection;
+    private readonly ChargerAlertService _chargerAlert;
     private readonly MicMuteService _micMute;
     private readonly CameraMuteService _cameraMute;
     private readonly RefreshRateService _refreshRate;
@@ -75,6 +76,8 @@ internal sealed class HelperApplicationContext : ApplicationContext
             NativeMethods.SwpNoMove | NativeMethods.SwpNoSize | NativeMethods.SwpNoActivate);
         _backlightSchedule = new BacklightScheduleService();
         _batteryProtection = new BatteryProtectionService();
+        _chargerAlert = new ChargerAlertService(
+            (title, text) => ShowNotification(title, text, ToolTipIcon.Warning));
         _micMute = new MicMuteService();
         _cameraMute = new CameraMuteService();
         _refreshRate = new RefreshRateService();
@@ -164,6 +167,9 @@ internal sealed class HelperApplicationContext : ApplicationContext
                 HandleMicMuteKey,
                 HandleCameraKey,
                 HandleScreenshotKey,
+                HandleRefreshRateKey,
+                _chargerAlert.OnWeakChargerEvent,
+                _chargerAlert.OnUsbPowerErrorEvent,
                 ShouldIgnoreBacklightEvent);
             events.Start();
             _powerModeEvents = events;
@@ -242,6 +248,7 @@ internal sealed class HelperApplicationContext : ApplicationContext
             _powerModeEvents?.Dispose();
             _backlightSchedule.Dispose();
             _batteryProtection.Dispose();
+            _chargerAlert.Dispose();
             _micMute.Dispose();
             ApplicationUpdateWatcher.Changed -= OnApplicationUpdateChanged;
             _applicationUpdates.Dispose();
@@ -275,11 +282,11 @@ internal sealed class HelperApplicationContext : ApplicationContext
         var menu = new NativePopupMenu();
 
         var batterySub = menu.AddSubMenu(
-            L.T("Ограничение заряда", "Charge limit", "充电限制"),
-            L.T("Ограничение диапазона заряда для продления срока службы батареи.",
-                "Limit the charge range to extend battery lifespan.",
-                "限制充电区间，延长电池寿命。"));
-        BatteryProtectionMenu.Build(batterySub);
+            L.T("Батарея", "Battery", "电池"),
+            L.T("Ограничение заряда, предупреждение о слабой зарядке и износ батареи.",
+                "Charge limit, weak charger warning and battery wear.",
+                "充电限制、充电器功率偏低提醒和电池损耗。"));
+        BatteryMenu.Build(batterySub);
 
         var backlightSub = menu.AddSubMenu(
             L.T("Клавиатура", "Keyboard", "键盘"),
@@ -303,7 +310,7 @@ internal sealed class HelperApplicationContext : ApplicationContext
             L.T("Сенсорный ввод и частота обновления встроенного экрана.",
                 "Touch input and refresh rate of the built-in display.",
                 "内置屏幕的触控输入和刷新率。"));
-        DisplayMenu.Build(displaySub, () => _ = _refreshRate.ApplyAsync("menu"));
+        DisplayMenu.Build(displaySub, () => _ = _refreshRate.ApplyMenuChoiceAsync());
 
         DiscreteGpuMenu.Build(menu, _discreteGpu);
         LidPowerOnMenu.Build(menu);
@@ -602,8 +609,69 @@ internal sealed class HelperApplicationContext : ApplicationContext
         });
     }
 
+    // Fn+R. Смена режима экрана занимает до секунды, поэтому не в потоке события WMI.
+    private void HandleRefreshRateKey()
+    {
+        if (_disposed)
+            return;
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                if (HonorOsd.IsRunning())
+                {
+                    AppLog.Info("Fn+R is left to HONOR OSD");
+                    return;
+                }
+
+                var (outcome, hertz) = await _refreshRate.CycleAsync();
+                ShowRefreshRateNotification(outcome, hertz);
+            }
+            catch (Exception exception)
+            {
+                AppLog.Error("Fn+R handling failed", exception);
+            }
+        });
+    }
+
+    private void ShowRefreshRateNotification(RefreshRateCycleOutcome outcome, uint hertz)
+    {
+        if (outcome is RefreshRateCycleOutcome.Switched or RefreshRateCycleOutcome.SwitchedUntilPowerChange)
+        {
+            ShowNotification(
+                L.T($"Частота экрана: {hertz} Гц", $"Refresh rate: {hertz} Hz", $"刷新率：{hertz} Hz"),
+                outcome == RefreshRateCycleOutcome.SwitchedUntilPowerChange
+                    ? L.T("До подключения или отключения зарядки.",
+                        "Until the charger is plugged in or unplugged.",
+                        "保持到下次插拔电源。")
+                    : L.T("Переключено клавишами Fn+R.",
+                        "Switched with Fn+R.",
+                        "已通过 Fn+R 切换。"));
+            return;
+        }
+
+        ShowNotification(
+            L.T("Частота экрана не изменена", "Refresh rate not changed", "刷新率未更改"),
+            outcome switch
+            {
+                RefreshRateCycleOutcome.NoSingleDisplay => L.T(
+                    "Fn+R работает, только когда подключён один экран.",
+                    "Fn+R works only while a single display is connected.",
+                    "仅连接一个显示器时 Fn+R 才有效。"),
+                RefreshRateCycleOutcome.SingleRate => L.T(
+                    $"Экран поддерживает только {hertz} Гц.",
+                    $"The display supports only {hertz} Hz.",
+                    $"屏幕仅支持 {hertz} Hz。"),
+                _ => L.T(
+                    "Драйвер не принял новую частоту.",
+                    "The driver did not accept the new rate.",
+                    "驱动程序未接受新的刷新率。")
+            });
+    }
+
     // Уведомление показывает значок в трее, а он живёт в потоке интерфейса.
-    private void ShowNotification(string title, string text)
+    private void ShowNotification(string title, string text, ToolTipIcon icon = ToolTipIcon.Info)
     {
         if (_disposed || _uiDispatcher.IsDisposed)
             return;
@@ -619,7 +687,7 @@ internal sealed class HelperApplicationContext : ApplicationContext
                     NotificationTimeoutMilliseconds,
                     title,
                     text,
-                    ToolTipIcon.Info);
+                    icon);
             });
         }
         catch (InvalidOperationException)
@@ -831,6 +899,10 @@ internal sealed class HelperApplicationContext : ApplicationContext
 
         if (eventArgs.Mode == Microsoft.Win32.PowerModes.StatusChange)
         {
+            // До остального: снятие производительного режима ниже ждёт фоновую
+            // задачу, и короткое отключение кабеля за это время потерялось бы.
+            _chargerAlert.OnPowerStatusChanged();
+
             if (HardwareSettings.PerformanceModeActive
                 && !PerformanceModePolicy.CanEnable(out _))
             {
@@ -851,6 +923,8 @@ internal sealed class HelperApplicationContext : ApplicationContext
             HardwareSettings.PerformanceModeActive = false;
             HandlePowerModeChanged(false);
             RestoreAfterWake("Resumed from sleep");
+            // Кабель могли подключить, пока ноутбук спал.
+            _chargerAlert.OnPowerStatusChanged();
         }
     }
 
