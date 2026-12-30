@@ -53,6 +53,7 @@ internal static class PowerUnlockMenu
             {
                 HardwareSettings.PowerUnlock = target;
                 HardwareSettings.PerformanceModeActive = target;
+                HardwareSettings.PreferredPerformanceMode = target;
                 modeChanged();
             });
     }

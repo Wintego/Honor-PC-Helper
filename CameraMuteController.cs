@@ -97,9 +97,23 @@ internal static class CameraMuteController
         }
     }
 
+    /// <summary>
+    /// Без драйвера, который читает значение, запись ничего не выключит:
+    /// камера продолжит снимать, а приложение отчитается об успехе.
+    /// </summary>
+    private static void EnsureSupported()
+    {
+        if (!CameraDriverProbe.IsSwitchSupported())
+            throw new InvalidOperationException(L.T(
+                "Драйвер камеры не поддерживает её выключение.",
+                "The camera driver does not support turning the camera off.",
+                "摄像头驱动程序不支持关闭摄像头。"));
+    }
+
     // Выполняется в привилегированном экземпляре приложения.
     internal static void SetCameraOff(bool off)
     {
+        EnsureSupported();
         using var key = Registry.LocalMachine.CreateSubKey(SettingsPath, true)
             ?? throw new InvalidOperationException(L.T(
                 "Не удалось открыть ветку выключателя камеры.",
@@ -111,11 +125,12 @@ internal static class CameraMuteController
     // Выполняется в привилегированном экземпляре приложения.
     internal static void GrantAccess()
     {
+        EnsureSupported();
         var sid = WindowsIdentity.GetCurrent().User
             ?? throw new InvalidOperationException("Не удалось определить SID пользователя.");
 
-        // Ветку заводит установщик драйвера камеры, но на свежей системе её
-        // может ещё не быть: сначала создаём, потом выдаём права.
+        // Ветку создаёт PC Manager, а без него её может не быть: драйвер значение
+        // только читает. Сначала создаём, потом выдаём права.
         Registry.LocalMachine.CreateSubKey(SettingsPath, true)?.Dispose();
 
         // Смена списка доступа требует отдельного права, в обычное открытие

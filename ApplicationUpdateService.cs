@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
+using System.Net;
 using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
@@ -35,7 +36,15 @@ internal sealed class ApplicationUpdateService
     private static readonly Uri LatestReleasePage =
         new($"https://github.com/{Repository}/releases/latest");
 
-    private static readonly HttpClient Http = CreateHttpClient();
+    // Через туннель, который включают как системный прокси, GitHub доступен и
+    // там, где напрямую не открывается. Каталог драйверов HONOR, наоборот,
+    // всегда читается напрямую: см. DriverUpdateService.
+    private static readonly HttpClient DirectHttp = CreateHttpClient(useProxy: false);
+    private static readonly HttpClient ProxyHttp = CreateHttpClient(useProxy: true);
+
+    // Прокси, который принял соединение и молчит, не должен съесть всё время
+    // проверки: остаток нужен прямой попытке.
+    private static readonly TimeSpan ProxyAttemptTimeout = TimeSpan.FromSeconds(12);
 
     private static string UpdateRoot => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
@@ -52,7 +61,7 @@ internal sealed class ApplicationUpdateService
     {
         using var checkCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         checkCancellation.CancelAfter(TimeSpan.FromSeconds(30));
-        using var response = await Http.GetAsync(LatestReleaseApi, checkCancellation.Token);
+        using var response = await GetAsync(LatestReleaseApi, checkCancellation.Token);
         if (!response.IsSuccessStatusCode)
         {
             AppLog.Info($"Application update check got no answer: {(int)response.StatusCode} ({response.ReasonPhrase})");
@@ -125,8 +134,7 @@ internal sealed class ApplicationUpdateService
         Directory.CreateDirectory(updateDirectory);
         var downloadedPath = Path.Combine(updateDirectory, "HonorPCHelper.exe");
 
-        using (var response = await Http.GetAsync(update.DownloadUrl,
-                   HttpCompletionOption.ResponseHeadersRead, cancellationToken))
+        using (var response = await GetAsync(update.DownloadUrl, cancellationToken))
         {
             response.EnsureSuccessStatusCode();
             var total = update.Size;
@@ -156,6 +164,61 @@ internal sealed class ApplicationUpdateService
         await ApplyUpdateAsync(downloadedPath, update.Sha256!, cancellationToken);
         StartUpdatedApplication();
         Application.Exit();
+    }
+
+    /// <summary>
+    /// Запрос идёт через системный прокси Windows (или из HTTPS_PROXY, если
+    /// переменная задана: таков порядок в .NET), а если тот не настроен,
+    /// не отвечает или не пустил к GitHub - напрямую. Маршрут на доверие
+    /// к файлу не влияет: размер и SHA-256 проверяются в обоих случаях.
+    /// </summary>
+    private static async Task<HttpResponseMessage> GetAsync(Uri url, CancellationToken cancellationToken)
+    {
+        // Не в UI-потоке: ради PAC-скрипта Windows может обратиться к сети.
+        // Дальше тоже: HttpClient спрашивает прокси ещё раз, уже сам.
+        var proxy = await Task.Run(() => FindSystemProxy(url), cancellationToken).ConfigureAwait(false);
+        if (proxy is not null)
+        {
+            try
+            {
+                using var attempt = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                attempt.CancelAfter(ProxyAttemptTimeout);
+                var response = await ProxyHttp.GetAsync(
+                    url, HttpCompletionOption.ResponseHeadersRead, attempt.Token).ConfigureAwait(false);
+                // Лимит запросов GitHub считает по адресу, а у выхода из туннеля
+                // он общий с другими людьми. Свой адрес может быть ещё свободен.
+                if (response.StatusCode is not (HttpStatusCode.Forbidden or HttpStatusCode.TooManyRequests))
+                    return response;
+
+                AppLog.Info($"{url.Host} answered {(int)response.StatusCode} through the system proxy, connecting directly");
+                response.Dispose();
+            }
+            catch (Exception exception) when (
+                exception is HttpRequestException or OperationCanceledException
+                && !cancellationToken.IsCancellationRequested)
+            {
+                AppLog.Info($"The system proxy {proxy.Authority} did not reach {url.Host} ({exception.Message}), connecting directly");
+            }
+        }
+
+        return await DirectHttp.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    private static Uri? FindSystemProxy(Uri url)
+    {
+        try
+        {
+            var proxy = HttpClient.DefaultProxy;
+            return proxy.IsBypassed(url) || proxy.GetProxy(url) is not { } address || address == url
+                ? null
+                : address;
+        }
+        catch (Exception exception)
+        {
+            AppLog.Info($"Could not read the system proxy settings: {exception.Message}");
+            return null;
+        }
     }
 
     private static async Task ValidateDownloadedApplicationAsync(
@@ -468,9 +531,9 @@ internal sealed class ApplicationUpdateService
         return Version.TryParse(value, out version!);
     }
 
-    private static HttpClient CreateHttpClient()
+    private static HttpClient CreateHttpClient(bool useProxy)
     {
-        var client = new HttpClient(new SocketsHttpHandler { UseProxy = false })
+        var client = new HttpClient(new SocketsHttpHandler { UseProxy = useProxy })
         {
             Timeout = TimeSpan.FromMinutes(10)
         };

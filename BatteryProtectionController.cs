@@ -43,7 +43,26 @@ internal sealed class BatteryProtectionController
             Thread.Sleep(1000);
         }
 
-        SetThresholds(session, thresholds.Start, thresholds.End);
+        try
+        {
+            SetThresholds(session, thresholds.Start, thresholds.End);
+        }
+        catch (Exception exception) when (mode == BatteryProtectionMode.Disabled)
+        {
+            // Пара 0/0 - лишь промежуточный шаг. Останься она в EC, батарея
+            // могла бы не заряжаться вовсе, поэтому вторая запись повторяется.
+            AppLog.Error("The final charge thresholds were not accepted, retrying", exception);
+            Thread.Sleep(1000);
+            try
+            {
+                SetThresholds(session, thresholds.Start, thresholds.End);
+            }
+            catch (Exception retryException)
+            {
+                AppLog.Error("The charge thresholds may have been left at 0/0", retryException);
+                throw;
+            }
+        }
     }
 
     private static void SetThresholds(HonorWmiSession session, int start, int end)

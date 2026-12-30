@@ -31,6 +31,16 @@ internal sealed class PowerModeEventService : IDisposable
     private const uint UsbPowerErrorCode = 0x293;
     private const uint ThunderboltPowerErrorCode = 0x2C2;
 
+    // Прошивка не смогла сменить режим или сменила его не так, как просили.
+    // У ZQC-P она шлёт 0x2A5 и 0x2A6 вместо 0x2A0 и 0x2A1, когда EC выставил
+    // признак отказа, так что переключением их считать нельзя.
+    private const uint ModeRefusedCode = 0x2A5;
+    private const uint ModeNoticeCode = 0x2A6;
+
+    // HUNTER на игровых моделях (issue #7). На других моделях тем же кодом
+    // прошивка сообщает о питании вообще, поэтому режим тоже перечитывается.
+    private const uint HunterModeCode = 0x2A8;
+
     // Клавиша переключает состояние, поэтому лишнее событие обошлось бы дорого.
     // На проверенной машине одно нажатие даёт ровно одно событие, но у другой
     // прошивки это не гарантировано. Порог подавляющий - отсчёт продлевается
@@ -39,6 +49,7 @@ internal sealed class PowerModeEventService : IDisposable
     private const int HotkeyDebounceMilliseconds = 400;
 
     private readonly Action<bool> _onModeChanged;
+    private readonly Action _onModeUnclear;
     private readonly Action<KeyboardBacklightLevel> _onBacklightChanged;
     private readonly Action _onMicMuteKey;
     private readonly Action _onCameraKey;
@@ -47,13 +58,20 @@ internal sealed class PowerModeEventService : IDisposable
     private readonly Action _onWeakCharger;
     private readonly Action _onUsbPowerError;
     private readonly Func<bool>? _shouldIgnoreBacklightEvent;
-    // Паузы перед повторной подпиской, если служба WMI оборвала текущую:
-    // без неё все клавиши, идущие через OemWMIEvent, молча перестают работать.
+    // Паузы перед повторной подпиской, если служба WMI оборвала текущую или
+    // ещё не готова сразу после входа в систему: без подписки все клавиши,
+    // идущие через OemWMIEvent, молча не работают.
     private static readonly int[] RestartDelaysMilliseconds = [2_000, 5_000, 15_000, 30_000];
+    // На ноутбуке без этого интерфейса подписка не появится никогда. Пока она
+    // ни разу не продержалась, попытки заканчиваются примерно через 10 минут.
+    private const int MaxInitialAttempts = 23;
+    private const int StableRunMilliseconds = 60_000;
 
     private readonly object _watcherLock = new();
     private ManagementEventWatcher? _watcher;
     private int _restartAttempt;
+    private long _subscribedAt;
+    private bool _wasStable;
     private volatile bool _disposed;
     private long _lastEventTime;
     // Отрицательные значения, чтобы вскоре после загрузки системы, когда
@@ -63,12 +81,14 @@ internal sealed class PowerModeEventService : IDisposable
     private long _lastScreenshotKeyTime = -HotkeyDebounceMilliseconds;
     private long _lastRefreshRateKeyTime = -HotkeyDebounceMilliseconds;
     private long _lastUsbPowerErrorTime = -HotkeyDebounceMilliseconds;
+    private long _lastModeUnclearTime = -HotkeyDebounceMilliseconds;
     // Коды без обработчика попадают в журнал по одному разу за запуск: по ним
     // можно разобраться с клавишей, которая на чужой модели ничего не делает.
     private readonly ConcurrentDictionary<uint, bool> _reportedCodes = new();
 
     internal PowerModeEventService(
         Action<bool> onModeChanged,
+        Action onModeUnclear,
         Action<KeyboardBacklightLevel> onBacklightChanged,
         Action onMicMuteKey,
         Action onCameraKey,
@@ -79,6 +99,7 @@ internal sealed class PowerModeEventService : IDisposable
         Func<bool>? shouldIgnoreBacklightEvent = null)
     {
         _onModeChanged = onModeChanged;
+        _onModeUnclear = onModeUnclear;
         _onBacklightChanged = onBacklightChanged;
         _onMicMuteKey = onMicMuteKey;
         _onCameraKey = onCameraKey;
@@ -89,7 +110,23 @@ internal sealed class PowerModeEventService : IDisposable
         _shouldIgnoreBacklightEvent = shouldIgnoreBacklightEvent;
     }
 
+    /// <summary>
+    /// Подписывается на события. Неудача не окончательная: попытки
+    /// продолжаются в фоне, поэтому исключений отсюда не бывает.
+    /// </summary>
     internal void Start()
+    {
+        try
+        {
+            Subscribe();
+        }
+        catch (Exception exception)
+        {
+            ScheduleRestart("Could not subscribe to HONOR WMI events", exception);
+        }
+    }
+
+    private void Subscribe()
     {
         lock (_watcherLock)
         {
@@ -111,6 +148,7 @@ internal sealed class PowerModeEventService : IDisposable
                 throw;
             }
             _watcher = watcher;
+            _subscribedAt = Environment.TickCount64;
         }
     }
 
@@ -148,7 +186,6 @@ internal sealed class PowerModeEventService : IDisposable
 
     private void OnStopped(object sender, StoppedEventArgs eventArgs)
     {
-        int delay;
         lock (_watcherLock)
         {
             if (_disposed || !ReferenceEquals(sender, _watcher))
@@ -161,11 +198,41 @@ internal sealed class PowerModeEventService : IDisposable
             watcher.EventArrived -= OnEventArrived;
             watcher.Stopped -= OnStopped;
             _ = Task.Run(() => Detach(watcher));
-            delay = RestartDelaysMilliseconds[Math.Min(_restartAttempt, RestartDelaysMilliseconds.Length - 1)];
-            _restartAttempt++;
+            // Паузы начинаются заново, только если подписка успела поработать:
+            // иначе обрыв сразу после подключения повторялся бы каждые две секунды.
+            if (Environment.TickCount64 - _subscribedAt >= StableRunMilliseconds)
+            {
+                _wasStable = true;
+                _restartAttempt = 0;
+            }
         }
 
-        AppLog.Error($"HONOR WMI event subscription stopped ({eventArgs.Status}), reconnecting in {delay / 1000} s");
+        ScheduleRestart($"HONOR WMI event subscription stopped ({eventArgs.Status})");
+    }
+
+    private void ScheduleRestart(string reason, Exception? exception = null)
+    {
+        int delay;
+        bool first;
+        lock (_watcherLock)
+        {
+            if (_disposed)
+                return;
+
+            if (!_wasStable && _restartAttempt >= MaxInitialAttempts)
+            {
+                AppLog.Error($"{reason}; giving up, function keys will not work until the app is restarted", exception);
+                return;
+            }
+            delay = RestartDelaysMilliseconds[Math.Min(_restartAttempt, RestartDelaysMilliseconds.Length - 1)];
+            first = _restartAttempt++ == 0;
+        }
+
+        // Стек вызовов нужен один раз, дальше ошибка повторяется.
+        if (first || exception is null)
+            AppLog.Error($"{reason}, retrying in {delay / 1000} s", exception);
+        else
+            AppLog.Error($"{reason}, retrying in {delay / 1000} s: {exception.Message}");
         _ = RestartAfterAsync(delay);
     }
 
@@ -177,23 +244,12 @@ internal sealed class PowerModeEventService : IDisposable
 
         try
         {
-            Start();
-            lock (_watcherLock)
-                _restartAttempt = 0;
+            Subscribe();
             AppLog.Info("HONOR WMI event subscription restored");
         }
         catch (Exception exception)
         {
-            int nextDelay;
-            lock (_watcherLock)
-            {
-                if (_disposed)
-                    return;
-                nextDelay = RestartDelaysMilliseconds[Math.Min(_restartAttempt, RestartDelaysMilliseconds.Length - 1)];
-                _restartAttempt++;
-            }
-            AppLog.Error($"Could not restore HONOR WMI event subscription, retrying in {nextDelay / 1000} s", exception);
-            _ = RestartAfterAsync(nextDelay);
+            ScheduleRestart("Could not restore HONOR WMI event subscription", exception);
         }
     }
 
@@ -277,17 +333,17 @@ internal sealed class PowerModeEventService : IDisposable
             return;
         }
 
-        if (code == 0x2A8)
+        if (code is ModeRefusedCode or ModeNoticeCode or HunterModeCode)
         {
-            // HUNTER на игровых моделях (issue #7). Событие сообщает итоговый
-            // режим, а не нажатие, поэтому повтор безвреден и порог не нужен.
-            HardwareSettings.HunterModeActive = true;
-            HardwareSettings.PerformanceModeActive = false;
-            _onModeChanged(false);
+            if (Accept(ref _lastModeUnclearTime))
+            {
+                AppLog.Info($"HONOR WMI event 0x{code:X}, reading the performance mode from the firmware");
+                _onModeUnclear();
+            }
             return;
         }
 
-        if (code is not (0x2A0 or 0x2A1 or 0x2A6))
+        if (code is not (0x2A0 or 0x2A1))
         {
             if (_reportedCodes.TryAdd(code, true))
                 AppLog.Info($"Unhandled HONOR WMI event 0x{code:X}");
@@ -299,14 +355,7 @@ internal sealed class PowerModeEventService : IDisposable
             return;
 
         Interlocked.Exchange(ref _lastEventTime, now);
-        // 0x2A6 сообщает только факт переключения. Исходное состояние берётся
-        // из настроек, а не из поля: режим меняют и из меню, и при пробуждении.
-        var active = code switch
-        {
-            0x2A0 => false,
-            0x2A1 => true,
-            _ => !HardwareSettings.PerformanceModeActive
-        };
+        var active = code == 0x2A1;
         HardwareSettings.HunterModeActive = false;
         HardwareSettings.PerformanceModeActive = active;
         _onModeChanged(active);

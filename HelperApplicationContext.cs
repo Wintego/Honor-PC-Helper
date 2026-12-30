@@ -19,6 +19,7 @@ internal sealed class HelperApplicationContext : ApplicationContext
     private readonly IntPtr _tooltipHandle;
     private readonly TouchpadBrightnessService _touchpadService;
     private PowerModeEventService? _powerModeEvents;
+    private readonly PerformanceModeMemoryService _performanceMemory;
     private readonly BacklightScheduleService _backlightSchedule;
     private readonly BatteryProtectionService _batteryProtection;
     private readonly ChargerAlertService _chargerAlert;
@@ -59,7 +60,7 @@ internal sealed class HelperApplicationContext : ApplicationContext
 
     internal HelperApplicationContext()
     {
-        _window = new MessageWindow(OnMenuTooltip, OnDisplayResume, OnHidDeviceChange);
+        _window = new MessageWindow(OnMenuTooltip, OnDisplayResume, OnDisplayOff, OnHidDeviceChange);
         _uiDispatcher = new Control();
         _ = _uiDispatcher.Handle;
         _tooltipHandle = NativeMethods.CreateWindowEx(
@@ -82,6 +83,10 @@ internal sealed class HelperApplicationContext : ApplicationContext
         _cameraMute = new CameraMuteService();
         _refreshRate = new RefreshRateService();
         _discreteGpu = new DiscreteGpuService();
+        _performanceMemory = new PerformanceModeMemoryService(
+            () => DisablePerformanceModeAsync(Elevation.Never),
+            OnPerformanceModeRead,
+            HandlePowerModeChanged);
         _applicationUpdates = new ApplicationUpdateWatcher();
         ApplicationUpdateWatcher.Changed += OnApplicationUpdateChanged;
         // Выбор, сделанный до появления отдельного значения в реестре,
@@ -159,34 +164,25 @@ internal sealed class HelperApplicationContext : ApplicationContext
         // он мог остаться включённым при живом микрофоне.
         _micMute.Sync();
 
-        try
+        // Подписка, не удавшаяся сразу, повторяется в фоне: объект нужен в любом случае.
+        var events = new PowerModeEventService(
+            HandlePowerModeEvent,
+            () => _ = _performanceMemory.CheckModeAsync(),
+            HandleKeyboardBacklightChanged,
+            HandleMicMuteKey,
+            HandleCameraKey,
+            HandleScreenshotKey,
+            HandleRefreshRateKey,
+            _chargerAlert.OnWeakChargerEvent,
+            _chargerAlert.OnUsbPowerErrorEvent,
+            ShouldIgnoreBacklightEvent);
+        events.Start();
+        _powerModeEvents = events;
+        // Приложение могло закрыться, пока служба поднималась.
+        if (_disposed)
         {
-            var events = new PowerModeEventService(
-                HandlePowerModeChanged,
-                HandleKeyboardBacklightChanged,
-                HandleMicMuteKey,
-                HandleCameraKey,
-                HandleScreenshotKey,
-                HandleRefreshRateKey,
-                _chargerAlert.OnWeakChargerEvent,
-                _chargerAlert.OnUsbPowerErrorEvent,
-                ShouldIgnoreBacklightEvent);
-            events.Start();
-            _powerModeEvents = events;
-            // Приложение могло закрыться, пока служба поднималась.
-            if (_disposed)
-            {
-                events.Dispose();
-                return;
-            }
-        }
-        catch (Exception exception)
-        {
-            AppLog.Error("Could not start HONOR WMI event monitoring", exception);
-            ShowError(L.T(
-                $"Не удалось отслеживать Fn+P: {exception.Message}",
-                $"Failed to monitor Fn+P: {exception.Message}",
-                $"无法监听 Fn+P：{exception.Message}"));
+            events.Dispose();
+            return;
         }
 
         _applicationUpdates.Start();
@@ -206,6 +202,9 @@ internal sealed class HelperApplicationContext : ApplicationContext
 
         // Кабель могли отключить, пока приложение не работало.
         _ = _batteryProtection.CheckFullChargeOnceAsync("startup");
+
+        // Перезагрузка производительный режим сбрасывает.
+        _performanceMemory.Start();
 
         _ = RefreshSensorsAsync();
     }
@@ -246,6 +245,7 @@ internal sealed class HelperApplicationContext : ApplicationContext
             _discreteGpu.Dispose();
             _touchpadService.Dispose();
             _powerModeEvents?.Dispose();
+            _performanceMemory.Dispose();
             _backlightSchedule.Dispose();
             _batteryProtection.Dispose();
             _chargerAlert.Dispose();
@@ -442,6 +442,41 @@ internal sealed class HelperApplicationContext : ApplicationContext
         }
     }
 
+    /// <summary>
+    /// Режим сменила прошивка: по Fn+P, из PC Manager или сама. В отличие от
+    /// <see cref="HandlePowerModeChanged"/>, это может быть выбор человека.
+    /// </summary>
+    private void HandlePowerModeEvent(bool enabled)
+    {
+        if (_disposed)
+            return;
+
+        _performanceMemory.OnModeReported(enabled);
+        HandlePowerModeChanged(enabled);
+    }
+
+    /// <summary>Режим перечитан из прошивки вне обычного опроса датчиков.</summary>
+    private void OnPerformanceModeRead()
+    {
+        if (_disposed || _uiDispatcher.IsDisposed)
+            return;
+
+        _discreteGpu.OnPerformanceModeRead();
+        try
+        {
+            _uiDispatcher.BeginInvoke(() =>
+            {
+                if (_disposed)
+                    return;
+                UpdateTrayTooltip(force: true);
+                UpdateTrayIcon();
+            });
+        }
+        catch (InvalidOperationException)
+        {
+        }
+    }
+
     private bool ShouldIgnoreBacklightEvent()
         => Environment.TickCount64 < Interlocked.Read(ref _suppressBacklightEventsUntil);
 
@@ -472,7 +507,18 @@ internal sealed class HelperApplicationContext : ApplicationContext
 
     // On modern standby (S0) systems the classic Resume power event is unreliable;
     // the display turning back on is the dependable wake signal.
-    private void OnDisplayResume() => RestoreAfterWake("Display turned on");
+    private void OnDisplayResume()
+    {
+        // Вне порога в RestoreAfterWake: службе нужен сам факт пробуждения.
+        _performanceMemory.OnWake(fromSleep: false);
+        RestoreAfterWake("Display turned on");
+    }
+
+    private void OnDisplayOff()
+    {
+        _backlightSchedule.NoteDisplayOff();
+        _performanceMemory.OnDisplayOff();
+    }
 
     /// <summary>
     /// Общее восстановление после пробуждения. Его вызывают и включение экрана,
@@ -514,7 +560,7 @@ internal sealed class HelperApplicationContext : ApplicationContext
             _uiDispatcher.BeginInvoke(() =>
             {
                 HardwareSettings.KeyboardBacklight = level;
-                _backlightSchedule.SetManualOverride();
+                _backlightSchedule.SetManualOverride(level, fromFirmware: true);
             });
         }
         catch (InvalidOperationException)
@@ -565,8 +611,23 @@ internal sealed class HelperApplicationContext : ApplicationContext
 
         _ = Task.Run(() =>
         {
-            if (_cameraMute.Toggle() is { } off)
-                ShowCameraNotification(off);
+            switch (_cameraMute.Toggle())
+            {
+                case CameraToggleOutcome.TurnedOff:
+                    ShowCameraNotification(off: true);
+                    break;
+                case CameraToggleOutcome.TurnedOn:
+                    ShowCameraNotification(off: false);
+                    break;
+                case CameraToggleOutcome.Unsupported:
+                    ShowNotification(
+                        L.T("Камера не выключена", "Camera is not turned off", "摄像头未关闭"),
+                        L.T("Драйвер этой камеры не поддерживает выключение клавишей F8.",
+                            "This camera's driver does not support turning it off with F8.",
+                            "此摄像头的驱动程序不支持用 F8 关闭。"),
+                        ToolTipIcon.Warning);
+                    break;
+            }
         });
     }
 
@@ -893,6 +954,7 @@ internal sealed class HelperApplicationContext : ApplicationContext
         if (eventArgs.Mode == Microsoft.Win32.PowerModes.Suspend)
         {
             _discreteGpu.Cancel();
+            _performanceMemory.OnSuspend();
             await DisablePerformanceModeAsync(Elevation.Never);
             return;
         }
@@ -902,6 +964,7 @@ internal sealed class HelperApplicationContext : ApplicationContext
             // До остального: снятие производительного режима ниже ждёт фоновую
             // задачу, и короткое отключение кабеля за это время потерялось бы.
             _chargerAlert.OnPowerStatusChanged();
+            _performanceMemory.OnPowerStatusChanged();
 
             if (HardwareSettings.PerformanceModeActive
                 && !PerformanceModePolicy.CanEnable(out _))
@@ -922,6 +985,7 @@ internal sealed class HelperApplicationContext : ApplicationContext
             HardwareSettings.PowerUnlock = false;
             HardwareSettings.PerformanceModeActive = false;
             HandlePowerModeChanged(false);
+            _performanceMemory.OnWake(fromSleep: true);
             RestoreAfterWake("Resumed from sleep");
             // Кабель могли подключить, пока ноутбук спал.
             _chargerAlert.OnPowerStatusChanged();
@@ -937,6 +1001,7 @@ internal sealed class HelperApplicationContext : ApplicationContext
         if (!HardwareSettings.PerformanceModeActive)
             return;
 
+        _performanceMemory.NoteAutomaticOff();
         try
         {
             if (!await PrivilegedHardware.TryRunPowerUnlockTaskAsync(false, elevation))
@@ -957,13 +1022,15 @@ internal sealed class HelperApplicationContext : ApplicationContext
         private const int WmMenuSelect = 0x011F;
         private readonly Action<string?> _onTooltip;
         private readonly Action _onDisplayResume;
+        private readonly Action _onDisplayOff;
         private readonly Action<string> _onDeviceChange;
 
         internal MessageWindow(Action<string?> onTooltip,
-            Action onDisplayResume, Action<string> onDeviceChange)
+            Action onDisplayResume, Action onDisplayOff, Action<string> onDeviceChange)
         {
             _onTooltip = onTooltip;
             _onDisplayResume = onDisplayResume;
+            _onDisplayOff = onDisplayOff;
             _onDeviceChange = onDeviceChange;
             CreateHandle(new CreateParams());
         }
@@ -976,8 +1043,14 @@ internal sealed class HelperApplicationContext : ApplicationContext
             {
                 var setting = System.Runtime.InteropServices.Marshal
                     .PtrToStructure<NativeMethods.PowerBroadcastSetting>(message.LParam);
-                if (setting.PowerSetting == NativeMethods.GuidConsoleDisplayState && setting.Data == 1)
-                    _onDisplayResume();
+                // 0 - экран погас, 1 - включён, 2 - притушен.
+                if (setting.PowerSetting == NativeMethods.GuidConsoleDisplayState)
+                {
+                    if (setting.Data == 1)
+                        _onDisplayResume();
+                    else if (setting.Data == 0)
+                        _onDisplayOff();
+                }
                 base.WndProc(ref message);
                 return;
             }

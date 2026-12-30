@@ -120,7 +120,7 @@ internal static class KeyboardBacklightMenu
             () =>
             {
                 HardwareSettings.KeyboardBacklight = level;
-                scheduleService.SetManualOverride();
+                scheduleService.SetManualOverride(level);
             });
 
     private static Task ApplyTimeoutAsync(ushort seconds)

@@ -1,5 +1,16 @@
 namespace HonorPCHelper;
 
+/// <summary>Чем закончилось нажатие F8.</summary>
+internal enum CameraToggleOutcome
+{
+    TurnedOff,
+    TurnedOn,
+    /// <summary>Драйвер камеры выключатель не читает, поэтому ничего не менялось.</summary>
+    Unsupported,
+    /// <summary>Переключить не удалось, причина уже в журнале.</summary>
+    Failed
+}
+
 /// <summary>
 /// Клавиша F8: выключение камеры.
 ///
@@ -33,7 +44,7 @@ internal sealed class CameraMuteService
             if (_accessRequested || CameraMuteController.IsWriteAllowed())
                 return;
 
-            if (!PrivilegedHardware.AreTasksAvailable())
+            if (!PrivilegedHardware.AreTasksAvailable() || !CameraDriverProbe.IsSwitchSupported())
                 return;
 
             // Неудача при запуске не должна лишать первое нажатие собственной
@@ -51,20 +62,19 @@ internal sealed class CameraMuteService
         }
     }
 
-    /// <summary>
-    /// Переключает камеру и возвращает новое состояние: true - выключена.
-    /// null - переключить не удалось, причина уже в журнале.
-    /// </summary>
-    internal bool? Toggle()
+    internal CameraToggleOutcome Toggle()
     {
         lock (_gate)
         {
+            if (!CameraDriverProbe.IsSwitchSupported())
+                return CameraToggleOutcome.Unsupported;
+
             var target = !CameraMuteController.IsCameraOff();
             if (!Apply(target))
-                return null;
+                return CameraToggleOutcome.Failed;
 
             AppLog.Info($"Camera {(target ? "disabled" : "enabled")} by Fn key");
-            return target;
+            return target ? CameraToggleOutcome.TurnedOff : CameraToggleOutcome.TurnedOn;
         }
     }
 

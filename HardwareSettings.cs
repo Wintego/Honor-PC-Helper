@@ -18,6 +18,7 @@ internal static class HardwareSettings
     private const string KeyboardBacklightTimeoutValue = "KeyboardBacklightTimeout";
     private const ushort DefaultBacklightTimeout = 60;
     private const string PerformanceModeValue = "PerformanceModeActive";
+    private const string PreferredPerformanceModeValue = "PreferredPerformanceMode";
     private const string HunterModeValue = "HunterModeActive";
     private const string BatteryProtectionValue = "BatteryProtectionMode";
     private const string PreferredBatteryProtectionValue = "PreferredBatteryProtectionMode";
@@ -293,6 +294,17 @@ internal static class HardwareSettings
     {
         get => ReadInt(PerformanceModeValue) is { } value && value != 0;
         set => WriteInt(PerformanceModeValue, value ? 1 : 0);
+    }
+
+    /// <summary>
+    /// Производительный режим, выбранный человеком в меню или клавишами Fn+P.
+    /// В отличие от <see cref="PerformanceModeActive"/>, сон и отключение
+    /// зарядки его не меняют. null - выбора ещё не было.
+    /// </summary>
+    internal static bool? PreferredPerformanceMode
+    {
+        get => ReadInt(PreferredPerformanceModeValue) is { } value ? value != 0 : null;
+        set => WriteInt(PreferredPerformanceModeValue, value.HasValue ? value.Value ? 1 : 0 : null);
     }
 
     /// <summary>
