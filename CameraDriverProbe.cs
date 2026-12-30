@@ -1,3 +1,4 @@
+using System.Security;
 using System.Text;
 using Microsoft.Win32;
 
@@ -73,13 +74,13 @@ internal static class CameraDriverProbe
         {
             foreach (var category in CameraCategories)
             {
-                using var root = Registry.LocalMachine.OpenSubKey($@"{DeviceClassesPath}\{category}");
+                using var root = TryOpen(Registry.LocalMachine, $@"{DeviceClassesPath}\{category}");
                 foreach (var device in root?.GetSubKeyNames() ?? [])
                 {
-                    using var deviceKey = root!.OpenSubKey(device);
+                    using var deviceKey = TryOpen(root!, device);
                     foreach (var reference in deviceKey?.GetSubKeyNames() ?? [])
                     {
-                        using var parameters = deviceKey!.OpenSubKey($@"{reference}\Device Parameters");
+                        using var parameters = TryOpen(deviceKey!, $@"{reference}\Device Parameters");
                         foreach (var clsid in ReadClsids(parameters))
                         {
                             if (LibraryPath(clsid) is { } path
@@ -95,6 +96,22 @@ internal static class CameraDriverProbe
             AppLog.Error("Could not enumerate camera Device MFTs", exception);
         }
         return libraries;
+    }
+
+    /// <summary>
+    /// Рядом с устройствами лежит служебный раздел Properties, закрытый для
+    /// обычного пользователя. Отказ на нём не должен обрывать весь поиск.
+    /// </summary>
+    private static RegistryKey? TryOpen(RegistryKey parent, string name)
+    {
+        try
+        {
+            return parent.OpenSubKey(name);
+        }
+        catch (SecurityException)
+        {
+            return null;
+        }
     }
 
     private static IEnumerable<string> ReadClsids(RegistryKey? parameters)
