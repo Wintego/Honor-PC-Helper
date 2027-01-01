@@ -16,7 +16,7 @@ internal enum DiscreteGpuMode
 ///
 /// Карта выключается только после 30 секунд простоя и только если всё
 /// изображение выводит Intel. Опрос идёт лишь пока ждём простоя; поводом
-/// для прохода служат смена источника питания, пробуждение и выбор в меню.
+/// для прохода служат смена питания или дисплеев, пробуждение и выбор в меню.
 ///
 /// Пока карта выключена приложением, на диске лежит флаг. С ним карта
 /// включается обратно при выходе, а если приложение упало или система
@@ -29,7 +29,7 @@ internal sealed class DiscreteGpuService : IDisposable
     // раза в 10 секунд. За 30 секунд простоя набирается четыре чтения.
     private static readonly TimeSpan PollInterval = TimeSpan.FromSeconds(10);
     // Карту может держать приложение, которое не закрывают часами. Дальше
-    // не ждём: следующий проход начнётся со сменой питания или пробуждением.
+    // не ждём: новый проход начнётся при смене дисплеев, питания или пробуждении.
     private static readonly TimeSpan WaitLimit = TimeSpan.FromMinutes(10);
     // Выход не ждёт дольше: задача берёт команду до 10 секунд и опрашивает карту до 5.
     private static readonly TimeSpan ExitWait = TimeSpan.FromSeconds(20);
@@ -45,6 +45,7 @@ internal sealed class DiscreteGpuService : IDisposable
     private readonly SemaphoreSlim _gate = new(1, 1);
     private CancellationTokenSource? _pending;
     private volatile bool _disposed;
+    private volatile bool _suspended;
 
     private static bool RestorePending => File.Exists(RestoreFlagPath);
 
@@ -107,7 +108,24 @@ internal sealed class DiscreteGpuService : IDisposable
     }
 
     /// <summary>Перед сном: ожидание простоя после пробуждения начнётся заново.</summary>
-    internal void Cancel() => Interlocked.Exchange(ref _pending, null)?.Cancel();
+    internal void Suspend()
+    {
+        _suspended = true;
+        Cancel();
+    }
+
+    internal void Resume() => _suspended = false;
+
+    // После отключения монитора ожидание простоя могло уже завершиться.
+    // Повторяем обычную проверку с задержкой, без запроса UAC.
+    internal void OnDisplayChanged()
+    {
+        if (!_disposed && !_suspended && HardwareSettings.DiscreteGpuSupported == true
+            && !RestorePending && !KeepDiscreteOn(HardwareSettings.DiscreteGpuMode))
+            Request("display");
+    }
+
+    private void Cancel() => Interlocked.Exchange(ref _pending, null)?.Cancel();
 
     /// <summary>
     /// Включился HUNTER, а карта выключена приложением. Режим меняет
@@ -151,6 +169,13 @@ internal sealed class DiscreteGpuService : IDisposable
 
         try
         {
+            token.ThrowIfCancellationRequested();
+            if (trigger == "display")
+            {
+                if (_suspended || RestorePending || KeepDiscreteOn(HardwareSettings.DiscreteGpuMode))
+                    return;
+                AppLog.Info("Discrete GPU: checking outputs after display change");
+            }
             await ApplyAsync(trigger, elevation, token).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
@@ -252,6 +277,9 @@ internal sealed class DiscreteGpuService : IDisposable
                     idleSince ??= DateTime.UtcNow;
                     if (DateTime.UtcNow - idleSince >= IdleRequired)
                     {
+                        token.ThrowIfCancellationRequested();
+                        if (KeepDiscreteOn(HardwareSettings.DiscreteGpuMode))
+                            return;
                         await TurnOffAsync(trigger).ConfigureAwait(false);
                         return;
                     }

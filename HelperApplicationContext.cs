@@ -119,6 +119,7 @@ internal sealed class HelperApplicationContext : ApplicationContext
 
         _touchpadService = new TouchpadBrightnessService(ShowError);
         _hidNotification = NativeMethods.RegisterHidDeviceNotification(_window.Handle);
+        Microsoft.Win32.SystemEvents.DisplaySettingsChanged += OnGpuDisplayChanged;
         Microsoft.Win32.SystemEvents.PowerModeChanged += OnSystemPowerModeChanged;
         Microsoft.Win32.SystemEvents.UserPreferenceChanged += OnUserPreferenceChanged;
         _displayNotification = NativeMethods.RegisterPowerSettingNotification(
@@ -242,6 +243,7 @@ internal sealed class HelperApplicationContext : ApplicationContext
             _disposed = true;
             // Первым: включение видеокарты ждёт фоновую задачу, а значок
             // в трее пусть остаётся, пока приложение ещё работает.
+            Microsoft.Win32.SystemEvents.DisplaySettingsChanged -= OnGpuDisplayChanged;
             _discreteGpu.Dispose();
             _touchpadService.Dispose();
             _powerModeEvents?.Dispose();
@@ -947,13 +949,19 @@ internal sealed class HelperApplicationContext : ApplicationContext
         _notifyIcon.Icon = icon;
     }
 
+    private void OnGpuDisplayChanged(object? sender, EventArgs args)
+    {
+        if (!_disposed)
+            _discreteGpu.OnDisplayChanged();
+    }
+
     private async void OnSystemPowerModeChanged(object sender, Microsoft.Win32.PowerModeChangedEventArgs eventArgs)
     {
         // Уход в сон и отключение зарядки человек с приложением не связывает:
         // окно UAC здесь недопустимо, режим снимается только через фоновую задачу.
         if (eventArgs.Mode == Microsoft.Win32.PowerModes.Suspend)
         {
-            _discreteGpu.Cancel();
+            _discreteGpu.Suspend();
             _performanceMemory.OnSuspend();
             await DisablePerformanceModeAsync(Elevation.Never);
             return;
@@ -982,6 +990,7 @@ internal sealed class HelperApplicationContext : ApplicationContext
 
         if (eventArgs.Mode == Microsoft.Win32.PowerModes.Resume)
         {
+            _discreteGpu.Resume();
             HardwareSettings.PowerUnlock = false;
             HardwareSettings.PerformanceModeActive = false;
             HandlePowerModeChanged(false);
